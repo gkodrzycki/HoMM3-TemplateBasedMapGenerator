@@ -9,7 +9,7 @@ int GuardHandler::getGuardLevel(GuardTypeHandler type, string zoneStrength) {
     case GuardTypeHandler::MINE:
         if (zoneStrength == "weak") {
             return rng.nextInt(1, 2);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(2, 3);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(3, 4);
@@ -19,7 +19,7 @@ int GuardHandler::getGuardLevel(GuardTypeHandler type, string zoneStrength) {
     case GuardTypeHandler::TREASURE:
         if (zoneStrength == "weak") {
             return rng.nextInt(3, 4);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(4, 5);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(5, 7);
@@ -38,7 +38,7 @@ int GuardHandler::getGuardPower(GuardTypeHandler type, string zoneStrength) {
     case GuardTypeHandler::MINE:
         if (zoneStrength == "weak") {
             return rng.nextInt(1000, 2000);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(2000, 3000);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(3000, 4000);
@@ -48,7 +48,7 @@ int GuardHandler::getGuardPower(GuardTypeHandler type, string zoneStrength) {
     case GuardTypeHandler::TREASURE:
         if (zoneStrength == "weak") {
             return rng.nextInt(2000, 3000);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(3000, 4000);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(4000, 5000);
