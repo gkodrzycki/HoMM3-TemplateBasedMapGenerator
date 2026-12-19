@@ -768,6 +768,8 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
                 map.getTile(candidatePosition)->setTileType(TileType::TILE_OCCUPIED);
             }
 
+        } else if (monsterStrength == "none") {
+            placeTreasuresNearCandidate(candidatePosition, valueToPlace);
         } else {
             bool placedAnything = placeTreasuresNearCandidate(candidatePosition, valueToPlace);
             if (!placedAnything) {
@@ -785,9 +787,11 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
 float ObjectPlacer::getModifierForTreasure(int treasureTier, string monsterStrength) {
     int strengthIndex;
 
-    if (monsterStrength == "weak") {
+    if (monsterStrength == "none") {
+        return 0.0f;
+    } else if (monsterStrength == "weak") {
         strengthIndex = 0;
-    } else if (monsterStrength == "normal") {
+    } else if (monsterStrength == "normal" || monsterStrength == "avg") {
         strengthIndex = 1;
     } else if (monsterStrength == "strong") {
         strengthIndex = 2;

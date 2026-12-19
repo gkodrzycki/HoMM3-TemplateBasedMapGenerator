@@ -1,5 +1,19 @@
 #include "./Zone.hpp"
 
+string normalizeTerrainName(const string &terrain) {
+    string lower = terrain;
+    transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+
+    if (lower == "cave")
+        return "SUBTERRANEAN";
+    if (lower == "highlands")
+        return "GRASS";
+    if (lower == "wasteland")
+        return "ROUGH";
+
+    return terrain;
+}
+
 string matchTerrainToTown(const string &townType) {
     if (townType == "Castle")
         return "GRASS";
@@ -17,6 +31,8 @@ string matchTerrainToTown(const string &townType) {
         return "ROUGH";
     if (townType == "Fortress")
         return "SWAMP";
+    if (townType == "NEUTRAL")
+        return "GRASS";
 
     throw runtime_error("Unknown town type for terrain matching: " + townType);
 }
@@ -31,6 +47,12 @@ Zone::Zone(ZoneTemplate zoneTemplate, RNG &rng) {
                                                f == "Conflux";
                                     }),
                           allowedFactions.end());
+
+    if (allowedFactions.empty() && !zoneTemplate.getTownTypes().empty()) {
+        // Fallback to RoE base factions when a zone only permits expansion factions
+        allowedFactions = {"Castle",     "Rampart",    "Tower",   "Inferno",
+                           "Necropolis", "Dungeon",    "Stronghold", "Fortress"};
+    }
 
     string chosenFaction =
         (allowedFactions.size() > 0) ? rng.getRandomFromVector(allowedFactions) : "NEUTRAL";
@@ -49,7 +71,7 @@ Zone::Zone(ZoneTemplate zoneTemplate, RNG &rng) {
         this->setTerrain(terrain);
     } else if (!zoneTemplate.getTerrain().empty()) {
         vector<string> terrainOptions = zoneTemplate.getTerrain();
-        this->setTerrain(rng.getRandomFromVector(terrainOptions));
+        this->setTerrain(normalizeTerrainName(rng.getRandomFromVector(terrainOptions)));
     } else {
         throw runtime_error("Zone template " + to_string(zoneTemplate.getId()) +
                             " has no terrain specified and does not match terrain to town");

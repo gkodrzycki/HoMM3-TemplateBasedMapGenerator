@@ -5,6 +5,31 @@
 #include "./map/Map.hpp"
 #include "./templateInfo/TemplateInfo.hpp"
 
+string escapeLuaString(const string &s) {
+    string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\'':
+            out += "\\'";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        default:
+            out += c;
+            break;
+        }
+    }
+    return out;
+}
+
 void generateLuaScript(Map map, string &saveLocation) {
     TemplateInfo templateInfo = map.getTemplateInfo();
 
@@ -18,8 +43,8 @@ void generateLuaScript(Map map, string &saveLocation) {
     luaFile << "local instance = homm3lua.new(homm3lua.FORMAT_ROE,homm3lua.SIZE_"
             << encodeMapSize(map.getWidth(), map.getHeight()) << ")\n";
 
-    luaFile << "instance:name('" << templateInfo.getName() << "')\n";
-    luaFile << "instance:description('" << templateInfo.getDescription() << "')\n";
+    luaFile << "instance:name('" << escapeLuaString(templateInfo.getName()) << "')\n";
+    luaFile << "instance:description('" << escapeLuaString(templateInfo.getDescription()) << "')\n";
 
     // TODO: think about better handling difficulty
     string difficulty = "easy";
@@ -59,7 +84,7 @@ void generateLuaScript(Map map, string &saveLocation) {
     cout << "Lua script generated successfully." << endl;
 }
 
-void executeLuaScript(const string &script_name) {
+bool executeLuaScript(const string &script_name) {
     lua_State *L = luaL_newstate();
     luaL_openlibs(L);
 
@@ -67,10 +92,11 @@ void executeLuaScript(const string &script_name) {
         cerr << "Error executing Lua script '" << script_name << "': " << lua_tostring(L, -1)
              << endl;
         lua_close(L);
-        return;
+        return false;
     }
 
     lua_close(L);
+    return true;
 }
 
 json readFile(string filename) {
@@ -139,7 +165,9 @@ int main(int argc, char *argv[]) {
     generateLuaScript(map, saveLocation);
 
     cout << "Executing Lua script...\n";
-    executeLuaScript("generated_script.lua");
+    if (!executeLuaScript("generated_script.lua")) {
+        return 1;
+    }
     cout << "Lua script executed successfully and saved to generated_script.lua\n";
 
     return 0;

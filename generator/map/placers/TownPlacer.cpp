@@ -101,6 +101,11 @@ void TownPlacer::placeTowns() {
                                   }),
                         townTypes.end());
 
+        if (townTypes.empty()) {
+            townTypes = {"Castle",     "Rampart",    "Tower",   "Inferno",
+                         "Necropolis", "Dungeon",    "Stronghold", "Fortress"};
+        }
+
         auto playerTownsSettings  = map.getTemplateInfo().getZoneById(zoneID).getPlayerTowns();
         auto neutralTownsSettings = map.getTemplateInfo().getZoneById(zoneID).getNeutralTowns();
 
