@@ -603,7 +603,7 @@ inline int reach_dist(const GridSearchContext &ctx, int x, int y) {
     return (ctx.stamp[i] == ctx.epoch) ? ctx.reachDist[i] : numeric_limits<int>::max();
 }
 inline int reach_dist(const GridSearchContext &ctx, const int3 &p) {
-    return reach_dist(ctx, p.x, p.y);
+    return isInside(0, 0, ctx.W, ctx.H, p) ? reach_dist(ctx, p.x, p.y) : numeric_limits<int>::max();
 }
 inline int3 reach_parent(const GridSearchContext &ctx, int x, int y) {
     int i = ctx.idx(x, y);

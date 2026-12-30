@@ -2,6 +2,8 @@
 ## Dawid Skowronek
 ## Grzegorz Kodrzycki
 
+This copy has fixes that the published version lacks, see `../docs/generator-fixes.md`.
+
 # Introduction to the problem, justification (both for the problem and methodology chosen)
 Heroes of Might and Magic III map generation tools are limited, and many existing generators produce maps that are unbalanced or lack long-term replayability. This project implements a layout-based map generator for HoMM3 that aims to produce varied, playable, and balanced maps while avoiding forced symmetry.
 
@@ -128,8 +130,16 @@ sudo ln -s "$(pkg-config --variable=libdir lua5.4)/liblua5.4.so" /usr/lib/liblua
 ## Running generator
 ```
 make
-./Generator [--seed <number>] [--location <path>]
+./Generator [--template <file>] [--seed <number>] [--location <path>]
 ```
+`./Generator --help` lists all options. The same seed, template and version give the same map.
+
+## Tests
+```
+python3 tests/batch.py tests/templates/JebusCross_M.json 1-200     # many seeds: errors, mines, faults
+python3 tests/settings.py tests/templates/JebusCross_M.json 1-10   # what one changed setting changes
+```
+They need `numpy` and the `h3map` folder next to this one.
 
 ## Enable pre-commit:
 ```bash

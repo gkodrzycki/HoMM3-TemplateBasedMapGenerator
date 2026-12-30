@@ -11,7 +11,8 @@
     {
         "objectName": "warMachineFactory",
         "value": 1500,
-        "size": "2,1"
+        "size": "2,1",
+        "entryPoint": "-1,0"
     },
     {
         "objectName": "obelisk",
@@ -90,7 +91,12 @@
     },
     {
         "objectName": "dragonFlyHive",
-        "value": 9000
+        "value": 9000,
+        "size": "2,1",
+        "entryPoint": "-1,0",
+        "realSize": [
+            "10"
+        ]
     },
     {
         "objectName": "crypt",

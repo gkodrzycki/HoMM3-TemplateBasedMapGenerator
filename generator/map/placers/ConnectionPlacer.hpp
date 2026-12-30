@@ -14,10 +14,12 @@ class ConnectionPlacer {
     void placeRoads();
     void createMonoliths();
 
-    vector<int3> createPath(int3 fromPos, int3 destPos);
+    vector<int3> createPath(int3 fromPos, int3 destPos, const RNG &rng);
     std::map<int, vector<pair<int, int3>>> getConnectionsPoints();
 
   private:
+    RNG connectionRNG(const string &step, size_t connectionID);
+
     Map &map;
     vector<bool> failedRoadConnections;
 };

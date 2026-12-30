@@ -119,14 +119,17 @@ dist/homm3lua.so: $(HOMM3_OBJ) | libs
 # Compilation rules
 # Rule to compile generator sources into build/<path>.o
 $(OBJ_DIR)/%.o: $(GENERATOR_DIR)/%.cpp | $(OBJECT_DIRS)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
 
 # Fallback rule for other sources (tests etc.)
 %.o: %.cpp | $(OBJECT_DIRS)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -c $< -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
 
 dist/%.o: homm3lua/%.c homm3lua/%.h | dist
 	$(CC) $< -c $(CFLAGS) -o $@
+
+# Headers each object file was built from, so that a changed header rebuilds it
+-include $(GEN_OBJECTS:.o=.d) $(UNITS_OBJECTS:.o=.d) $(TEST_OBSTACLES_OBJECTS:.o=.d)
 
 # Documentation
 doc: doc/index.html

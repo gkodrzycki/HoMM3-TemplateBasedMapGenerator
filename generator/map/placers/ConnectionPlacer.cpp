@@ -4,40 +4,25 @@ ConnectionPlacer::ConnectionPlacer(Map &map) : map(map) {
     failedRoadConnections.resize(map.getTemplateInfo().getConnections().size(), false);
 }
 
+// Named by the zones of the connection, so it stays the same when other connections are added.
+RNG ConnectionPlacer::connectionRNG(const string &step, size_t connectionID) {
+    auto connections = map.getTemplateInfo().getConnections();
+    int zone1        = connections[connectionID].getZone1();
+    int zone2        = connections[connectionID].getZone2();
+    int sameZones    = 0;
+    for (size_t i = 0; i < connectionID; i++) {
+        if (connections[i].getZone1() == zone1 && connections[i].getZone2() == zone2)
+            sameZones++;
+    }
+    return map.getRNG().fork(step, {zone1, zone2, sameZones});
+}
+
 void ConnectionPlacer::placeRoads() {
     std::map<int, vector<pair<int, int3>>> connectionsPoints = getConnectionsPoints();
     ZoneMap zoneMap                                          = map.getZoneMap();
 
-    for (auto [zoneID, zone] : zoneMap) {
-        auto zoneConnectionPoints = connectionsPoints[zoneID];
-        for (size_t i = 0; i < zoneConnectionPoints.size(); i++) {
-            for (size_t j = i + 1; j < zoneConnectionPoints.size(); j++) {
-                int3 fromPos = connectionsPoints[zoneID][i].second;
-                int3 destPos = connectionsPoints[zoneID][j].second;
-
-                vector<int3> path = createPath(fromPos, destPos);
-
-                if (path.empty()) {
-                    throw runtime_error("Failed to create a path between points in zone " +
-                                        to_string(zoneID) + " on seed " +
-                                        to_string(map.getRNG().getOriginalSeed()) + "\n");
-                }
-
-                Road road(2, path, "Road");
-                auto roadPtr = make_shared<Road>(road);
-                map.addRoad(roadPtr);
-
-                for (const auto &pos : path) {
-                    map.getTile(pos)->setTileType(TileType::TILE_ROAD);
-                    int3 posBelow = pos + int3(0, 1, 0);
-
-                    if (!map.getTile(posBelow)->isTileType("rTB"))
-                        map.getTile(posBelow)->setTileType(TileType::TILE_RESERVED);
-                }
-            }
-        }
-    }
-
+    // Roads between zones first: an additional town in a zone then does not move them, and with
+    // them the roads of the neighbours.
     auto connections = map.getTemplateInfo().getConnections();
     for (size_t connectionID = 0; connectionID < connections.size(); connectionID++) {
         const auto connection = connections[connectionID];
@@ -47,12 +32,11 @@ void ConnectionPlacer::placeRoads() {
         int3 fromPos = connectionsPoints[connection.getZone1()][0].second;
         int3 destPos = connectionsPoints[connection.getZone2()][0].second;
 
-        vector<int3> path = createPath(fromPos, destPos);
+        vector<int3> path = createPath(fromPos, destPos, connectionRNG("road", connectionID));
 
         if (path.empty()) {
-            cerr << "Failed to create a path between zones " << connection.getZone1() << " and "
-                 << connection.getZone2() << " on seed " << map.getRNG().getOriginalSeed()
-                 << " changing type to teleport\n";
+            map.warn("no road between zones " + to_string(connection.getZone1()) + " and " +
+                     to_string(connection.getZone2()) + ", connected with monoliths");
             failedRoadConnections[connectionID] = true;
             continue;
         }
@@ -69,26 +53,43 @@ void ConnectionPlacer::placeRoads() {
                 map.getTile(posBelow)->setTileType(TileType::TILE_RESERVED);
         }
     }
+
+    for (auto [zoneID, zone] : zoneMap) {
+        auto zoneConnectionPoints = connectionsPoints[zoneID];
+        for (size_t i = 0; i < zoneConnectionPoints.size(); i++) {
+            for (size_t j = i + 1; j < zoneConnectionPoints.size(); j++) {
+                int3 fromPos = connectionsPoints[zoneID][i].second;
+                int3 destPos = connectionsPoints[zoneID][j].second;
+
+                vector<int3> path =
+                    createPath(fromPos, destPos,
+                               map.getRNG().fork("road in zone", {zoneID, (int)i, (int)j}));
+
+                if (path.empty()) {
+                    map.warn("no road between two towns in zone " + to_string(zoneID));
+                    continue;
+                }
+
+                Road road(2, path, "Road");
+                auto roadPtr = make_shared<Road>(road);
+                map.addRoad(roadPtr);
+
+                for (const auto &pos : path) {
+                    map.getTile(pos)->setTileType(TileType::TILE_ROAD);
+                    int3 posBelow = pos + int3(0, 1, 0);
+
+                    if (!map.getTile(posBelow)->isTileType("rTB"))
+                        map.getTile(posBelow)->setTileType(TileType::TILE_RESERVED);
+                }
+            }
+        }
+    }
 }
 
 void ConnectionPlacer::createMonoliths() {
     int mapWidth                                             = map.getWidth();
     int mapHeight                                            = map.getHeight();
-    auto &rng                                                = map.getRNG();
     std::map<int, vector<pair<int, int3>>> connectionsPoints = getConnectionsPoints();
-
-    std::map<int, vector<int3>> zoneTiles;
-
-    for (int x = 0; x < mapWidth; x++) {
-        for (int y = 0; y < mapHeight; y++) {
-            int3 tilePos = int3(x, y, 0);
-            auto tile    = map.getTile(tilePos);
-            int zoneID   = tile->getZoneID();
-            if (tile->isTileType("FO")) {
-                zoneTiles[zoneID].push_back(tilePos);
-            }
-        }
-    }
 
     int connectionCount    = 0;
     int distanceFromCenter = 20; // Distance of monoliths from zone centers to avoid blocking them
@@ -102,36 +103,45 @@ void ConnectionPlacer::createMonoliths() {
         int3 centerFromPos = connectionsPoints[connection.getZone1()][0].second;
         int3 centerDestPos = connectionsPoints[connection.getZone2()][0].second;
 
-        vector<int3> fromZoneTiles = zoneTiles[connection.getZone1()];
-        vector<int3> destZoneTiles = zoneTiles[connection.getZone2()];
-
-        // filter tiles which are exactly distanceFromCenter away from the center of their zone
-        fromZoneTiles.erase(remove_if(fromZoneTiles.begin(), fromZoneTiles.end(),
-                                      [&](int3 pos) {
-                                          return pos.distance2DMH(centerFromPos) !=
-                                                 distanceFromCenter;
-                                      }),
-                            fromZoneTiles.end());
-        destZoneTiles.erase(remove_if(destZoneTiles.begin(), destZoneTiles.end(),
-                                      [&](int3 pos) {
-                                          return pos.distance2DMH(centerDestPos) !=
-                                                 distanceFromCenter;
-                                      }),
-                            destZoneTiles.end());
-
-        if (fromZoneTiles.empty() || destZoneTiles.empty()) {
-            throw runtime_error("Failed to find suitable tiles for monoliths in zones " +
-                                to_string(connection.getZone1()) + " and " +
-                                to_string(connection.getZone2()) + " on seed " +
-                                to_string(map.getRNG().getOriginalSeed()) + "\n");
-        }
-
-        int3 fromPos = rng.getRandomFromVector(fromZoneTiles);
-        int3 destPos = rng.getRandomFromVector(destZoneTiles);
         int3 size = (connectionCount == 0 || connectionCount == 5) ? int3(1, 1, 1) : int3(2, 1, 1);
         vector<string> realSize = (connectionCount == 0 || connectionCount == 5)
                                       ? vector<string>{"1"}
                                       : vector<string>{"11"};
+
+        // The places nearest to the wanted distance that have room for the monolith and its guard
+        auto choosePlace = [&](int zoneID, const int3 &center, const RNG &rng) {
+            map.measureDistances(center, zoneID);
+            vector<int3> best;
+            int bestError = numeric_limits<int>::max();
+            for (int x = 0; x < mapWidth; x++) {
+                for (int y = 0; y < mapHeight; y++) {
+                    int3 pos(x, y, 0);
+                    auto tile = map.getTile(pos);
+                    if (tile->getZoneID() != zoneID || !tile->isTileType("FO"))
+                        continue;
+                    int error = abs((int)pos.distance2DMH(center) - distanceFromCenter);
+                    if (error > bestError ||
+                        reach_dist(map.getSearchCtx(), pos + int3(0, 1, 0)) ==
+                            numeric_limits<int>::max() ||
+                        map.checkPlacementConflict(pos, size, "BbTRr", int3(1, 1, 0)))
+                        continue;
+                    if (error < bestError) {
+                        bestError = error;
+                        best.clear();
+                    }
+                    best.push_back(pos);
+                }
+            }
+            if (best.empty()) {
+                throw runtime_error("No room for a monolith in zone " + to_string(zoneID));
+            }
+            return rng.pick(best);
+        };
+
+        int3 fromPos = choosePlace(connection.getZone1(), centerFromPos,
+                                   connectionRNG("monolith from", connectionID));
+        int3 destPos = choosePlace(connection.getZone2(), centerDestPos,
+                                   connectionRNG("monolith dest", connectionID));
 
         Object monolithFrom(fromPos, "Monolith", size);
         Object monolithDest(destPos, "Monolith", size);
@@ -139,7 +149,7 @@ void ConnectionPlacer::createMonoliths() {
         auto monolithFromPtr = make_shared<Object>(monolithFrom);
         auto monolithDestPtr = make_shared<Object>(monolithDest);
 
-        map.addMonoliths(monolithFromPtr, monolithDestPtr);
+        map.addMonoliths(monolithFromPtr, monolithDestPtr, connection.getValue());
 
         map.fixNeighbourTiles(fromPos, size, realSize, map.getTile(fromPos)->getZoneID());
         map.fixNeighbourTiles(destPos, size, realSize, map.getTile(destPos)->getZoneID());
@@ -147,9 +157,8 @@ void ConnectionPlacer::createMonoliths() {
     }
 }
 
-vector<int3> ConnectionPlacer::createPath(int3 fromPos, int3 destPos) {
+vector<int3> ConnectionPlacer::createPath(int3 fromPos, int3 destPos, const RNG &rng) {
     int mapWidth = map.getWidth(), mapHeight = map.getHeight();
-    RNG &rng = map.getRNG();
 
     const int TRIES = 5;
     int forcedCount = 0;
@@ -171,13 +180,13 @@ vector<int3> ConnectionPlacer::createPath(int3 fromPos, int3 destPos) {
                 state[x][y] = 1;
                 continue;
             }
-            if (!tile || tile->isTileType("r")) {
-                state[x][y] = 2;
+            // Not even on the roads of other zones, a road would then join three zones
+            if (tile->getZoneID() != fromZoneID && tile->getZoneID() != destZoneID) {
+                state[x][y] = 1;
                 continue;
             }
-
-            if (tile->getZoneID() != fromZoneID && tile->getZoneID() != destZoneID)
-                state[x][y] = 1;
+            if (tile->isTileType("r"))
+                state[x][y] = 2;
         }
     }
 
@@ -275,16 +284,11 @@ vector<int3> ConnectionPlacer::createPath(int3 fromPos, int3 destPos) {
                                      map.getTile(int3(x, y, 0))->getZoneID() == destZoneID))
                 openCells.push_back(int3(x, y, 0));
 
-    int maxNumberOfNoice = openCells.size() * 0.3;
-    while (!openCells.empty()) {
-        maxNumberOfNoice--;
-        if (maxNumberOfNoice <= 0)
-            break;
-        int idx        = rng.nextInt(0, (int)openCells.size() - 1);
-        int3 c         = openCells[idx];
-        openCells[idx] = openCells.back();
-        openCells.pop_back();
-
+    // Cells are blocked in the order of their ranks, so a change in one place of the zones does not
+    // bend the road everywhere else.
+    rng.shuffle(openCells);
+    openCells.resize(openCells.size() * 0.3);
+    for (const int3 &c : openCells) {
         state[c.x][c.y] = 1;
 
         if (inWitness[c.x][c.y]) {

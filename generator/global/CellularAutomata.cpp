@@ -4,16 +4,16 @@ CellularAutomata::CellularAutomata(const AutomataConfig &config)
     : m_config(config), m_grid(config.width * config.height, false),
       m_tempGrid(config.width * config.height, false) {}
 
-void CellularAutomata::generate(Map &map) {
+void CellularAutomata::generate(Map &map, RNG rng) {
 
     for (int y = 0; y < m_config.height; ++y) {
         for (int x = 0; x < m_config.width; ++x) {
             auto tilePtr = map.getTile(int3(x, y, 0));
             if (tilePtr != nullptr && tilePtr->isTileType("B")) {
-                m_grid[y * m_config.width + x] = (map.getRNG().nextFloat() < 0.7f);
+                m_grid[y * m_config.width + x] = (rng.nextFloat() < 0.7f);
             } else {
                 m_grid[y * m_config.width + x] =
-                    (map.getRNG().nextFloat() < m_config.initialFillProbability);
+                    (rng.nextFloat() < m_config.initialFillProbability);
             }
         }
     }
@@ -25,8 +25,8 @@ void CellularAutomata::generate(Map &map) {
     eraseTooSmallComponents();
 }
 
-void CellularAutomata::generateSmallRectangle(Map &map, int width, int height, int offsetX,
-                                              int offsetY) {
+void CellularAutomata::generateSmallRectangle(Map &map, RNG rng, int width, int height,
+                                              int offsetX, int offsetY) {
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             auto tilePtr = map.getTile(int3(x + offsetX, y + offsetY, 0));
@@ -34,7 +34,7 @@ void CellularAutomata::generateSmallRectangle(Map &map, int width, int height, i
                 continue;
 
             m_grid[y * m_config.width + x] =
-                (map.getRNG().nextFloat() < m_config.initialFillProbability);
+                (rng.nextFloat() < m_config.initialFillProbability);
         }
     }
 

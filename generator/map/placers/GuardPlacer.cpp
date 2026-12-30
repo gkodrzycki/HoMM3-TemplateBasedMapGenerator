@@ -18,6 +18,13 @@ void GuardPlacer::placeBorderGuards() {
         guardStrengths[{zoneB, zoneA}] = connection.getValue();
     }
 
+    std::map<pair<int, int>, int> roadsBetween;
+    vector<int3> guards;
+    auto isGuarded = [&](const int3 &p) {
+        return any_of(guards.begin(), guards.end(), [&](const int3 &guard) {
+            return abs(p.x - guard.x) <= 1 && abs(p.y - guard.y) <= 1;
+        });
+    };
     for (const auto &road : roadVector) {
         vector<int3> path = road->getPath();
         if (path.empty())
@@ -74,10 +81,18 @@ void GuardPlacer::placeBorderGuards() {
         stable_partition(candidates.begin(), candidates.end(),
                          [&](const int3 &p) { return pathSet.count(p) > 0; });
 
+        // Two connections of the same zones can share a road, and its guard
+        auto open = [&](const int3 &p) { return passable(p) && !isGuarded(p); };
+        if (bfs_path_xy(map.getSearchCtx(), centerA, centerB, neighbors8, open).empty())
+            continue;
+
         int mostBorderTiles = -1;
         int3 bestGuardPos;
 
         for (const auto &candidatePos : candidates) {
+            // Taken by a pickup or by the guard of a treasure
+            if (map.getTile(candidatePos)->isTileType("oG"))
+                continue;
             // Skip candidates whose 3x3 block would overlap zone centers
             if (abs(candidatePos.x - centerA.x) <= 1 && abs(candidatePos.y - centerA.y) <= 1)
                 continue;
@@ -95,7 +110,7 @@ void GuardPlacer::placeBorderGuards() {
                     return false;
                 if (tile->getZoneID() != zoneA && tile->getZoneID() != zoneB)
                     return false;
-                return true;
+                return !isGuarded(p);
             };
 
             auto reachPath =
@@ -116,18 +131,32 @@ void GuardPlacer::placeBorderGuards() {
             }
         }
 
+        if (mostBorderTiles == -1) {
+            // There is another way between the zones, so no place closes them alone. The guard
+            // stands on this road, the next road gets its own.
+            for (const auto &pos : tilesOnBorder) {
+                if (!map.getTile(pos)->isTileType("oG") && !isGuarded(pos)) {
+                    mostBorderTiles = 0;
+                    bestGuardPos    = pos;
+                    break;
+                }
+            }
+        }
+
         if (mostBorderTiles != -1) {
-            GuardHandler guardHandler(map);
+            int road = roadsBetween[{zoneA, zoneB}]++;
+            GuardHandler guardHandler(map,
+                                      map.getRNG().fork("border guard", {zoneA, zoneB, road}));
             int guardValue = guardStrengths[{zoneA, zoneB}];
             auto guardPtr =
                 guardHandler.createGuard(GuardTypeHandler::BORDER, bestGuardPos, guardValue);
             if (guardPtr != nullptr) {
                 map.addCreature(guardPtr);
+                guards.push_back(bestGuardPos);
             }
         } else {
-            throw runtime_error("Failed to find valid guard position between zones " +
-                                to_string(zoneA) + " and " + to_string(zoneB) + " using seed " +
-                                to_string(map.getRNG().getOriginalSeed()));
+            map.warn("no place for a guard between zones " + to_string(zoneA) + " and " +
+                     to_string(zoneB));
         }
     }
 }
@@ -136,12 +165,18 @@ void GuardPlacer::placeMineGuards() {
     ObjectVector objectVector = map.getObjectVector();
     int3 down                 = int3(-1, 1, 0);
 
+    std::map<pair<int, MineType>, int> minesOfType;
     for (const auto &object : objectVector) {
         if (auto mine = dynamic_pointer_cast<Mine>(object)) {
+            // Named by the mine, not by its place, so the guard stays the same when the mine moves
+            int zoneID    = map.getTile(mine->getPosition())->getZoneID();
+            MineType type = mine->getMineType();
+            int number    = minesOfType[{zoneID, type}]++;
 
-            GuardHandler guardHandlerFrom(map);
+            GuardHandler guardHandler(
+                map, map.getRNG().fork("mine guard", {zoneID, static_cast<int>(type), number}));
             auto guardPtr =
-                guardHandlerFrom.createGuard(GuardTypeHandler::MINE, mine->getPosition() + down);
+                guardHandler.createGuard(GuardTypeHandler::MINE, mine->getPosition() + down);
 
             if (guardPtr != nullptr) {
                 map.addCreature(guardPtr);
@@ -153,21 +188,27 @@ void GuardPlacer::placeMineGuards() {
 void GuardPlacer::placeMonolithGuards() {
     MonolithVector monolithVector = map.getMonolithVector();
 
-    for (const auto &monoliths : monolithVector) {
+    for (size_t i = 0; i < monolithVector.size(); i++) {
+        const auto &monoliths = monolithVector[i];
+        int guardValue        = map.getMonolithGuardValues()[i];
         int3 monolithFromPos = monoliths.first->getPosition();
         int3 monolithDestPos = monoliths.second->getPosition();
 
         int3 belowFromPos = monolithFromPos + int3(0, 1, 0);
         int3 belowDestPos = monolithDestPos + int3(0, 1, 0);
 
-        GuardHandler guardHandlerFrom(map);
-        auto guardPtrFrom = guardHandlerFrom.createGuard(GuardTypeHandler::BORDER, belowFromPos);
+        GuardHandler guardHandlerFrom(
+            map, map.getRNG().fork("monolith guard", {monolithFromPos.x, monolithFromPos.y}));
+        auto guardPtrFrom = 
+            guardHandlerFrom.createGuard(GuardTypeHandler::BORDER, belowFromPos, guardValue);
         if (guardPtrFrom != nullptr) {
             map.addCreature(guardPtrFrom);
         }
 
-        GuardHandler guardHandlerDest(map);
-        auto guardPtrDest = guardHandlerDest.createGuard(GuardTypeHandler::BORDER, belowDestPos);
+        GuardHandler guardHandlerDest(
+            map, map.getRNG().fork("monolith guard", {monolithDestPos.x, monolithDestPos.y}));
+        auto guardPtrDest = 
+            guardHandlerDest.createGuard(GuardTypeHandler::BORDER, belowDestPos, guardValue);
         if (guardPtrDest != nullptr) {
             map.addCreature(guardPtrDest);
         }
@@ -189,7 +230,7 @@ void GuardPlacer::placeTreasureGuards() {
                      << " with value " << guardValueMap[tilePos] << endl;
             }
 
-            GuardHandler guardHandler(map);
+            GuardHandler guardHandler(map, map.getRNG().fork("treasure guard", {x, y}));
             auto guardPtr = guardHandler.createGuard(GuardTypeHandler::TREASURE, tilePos,
                                                      guardValueMap[tilePos]);
             if (guardPtr != nullptr) {

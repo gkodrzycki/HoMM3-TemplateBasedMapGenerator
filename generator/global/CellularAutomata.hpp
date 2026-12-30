@@ -1,6 +1,7 @@
 #pragma once
 #include "../map/Map.hpp"
 #include "./Global.hpp"
+#include "./Random.hpp"
 
 class Map;
 
@@ -18,8 +19,8 @@ class CellularAutomata {
     CellularAutomata(const AutomataConfig &config);
     ~CellularAutomata() = default;
 
-    void generate(Map &map);
-    void generateSmallRectangle(Map &map, int width, int height, int offsetX, int offsetY);
+    void generate(Map &map, RNG rng);
+    void generateSmallRectangle(Map &map, RNG rng, int width, int height, int offsetX, int offsetY);
 
     const std::vector<bool> &getGrid() const { return m_grid; }
 

@@ -37,7 +37,9 @@ string matchTerrainToTown(const string &townType) {
     throw runtime_error("Unknown town type for terrain matching: " + townType);
 }
 
-Zone::Zone(ZoneTemplate zoneTemplate, RNG &rng) {
+Zone::Zone(ZoneTemplate zoneTemplate, const RNG &rng) {
+    int id = zoneTemplate.getId();
+
     vector<string> allowedFactions = zoneTemplate.getTownTypes();
 
     // Remove factions that are not playable in the base game (Cove, Factory, Bulwark)
@@ -50,12 +52,13 @@ Zone::Zone(ZoneTemplate zoneTemplate, RNG &rng) {
 
     if (allowedFactions.empty() && !zoneTemplate.getTownTypes().empty()) {
         // Fallback to RoE base factions when a zone only permits expansion factions
-        allowedFactions = {"Castle",     "Rampart",    "Tower",   "Inferno",
-                           "Necropolis", "Dungeon",    "Stronghold", "Fortress"};
+        allowedFactions = {"Castle",     "Rampart", "Tower",      "Inferno",
+                           "Necropolis", "Dungeon", "Stronghold", "Fortress"};
     }
 
-    string chosenFaction =
-        (allowedFactions.size() > 0) ? rng.getRandomFromVector(allowedFactions) : "NEUTRAL";
+    string chosenFaction = (allowedFactions.size() > 0)
+                               ? rng.fork("zone faction", {id}).pick(allowedFactions)
+                               : "NEUTRAL";
     this->setFaction(getEnumFromNameOrThrow<Faction>(chosenFaction));
 
     int owner = 0;
@@ -70,8 +73,8 @@ Zone::Zone(ZoneTemplate zoneTemplate, RNG &rng) {
         string terrain = matchTerrainToTown(chosenFaction);
         this->setTerrain(terrain);
     } else if (!zoneTemplate.getTerrain().empty()) {
-        vector<string> terrainOptions = zoneTemplate.getTerrain();
-        this->setTerrain(normalizeTerrainName(rng.getRandomFromVector(terrainOptions)));
+        this->setTerrain(
+            normalizeTerrainName(rng.fork("zone terrain", {id}).pick(zoneTemplate.getTerrain())));
     } else {
         throw runtime_error("Zone template " + to_string(zoneTemplate.getId()) +
                             " has no terrain specified and does not match terrain to town");
