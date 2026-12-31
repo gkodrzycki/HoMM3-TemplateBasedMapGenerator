@@ -55,6 +55,35 @@ float RNG::nextFloat(float min, float max) {
     return dis(gen);
 }
 
+double RNG::nextDouble() {
+    uniform_real_distribution<> dis;
+    return dis(gen);
+}
+
+double RNG::nextDouble(double min, double max) {
+    uniform_real_distribution<> dis(min, max);
+    return dis(gen);
+}
+
+double RNG::nextDoubleRounded(double min, double max) {
+    uniform_real_distribution<> dis(min, max);
+
+    double value = dis(gen);
+    return round(value * 2.0) / 2.0;
+}
+
+bool RNG::nextBool() {
+    bernoulli_distribution dis;
+    return dis(gen);
+}
+
+bool RNG::nextBool(float probability) {
+    bernoulli_distribution dis(probability);
+    return dis(gen);
+}
+
+int RNG::getSeed() { return gen(); }
+
 uint64_t RNG::rank(const string &item) const { return combine(key, hashText(item)); }
 
 uint64_t RNG::rank(const int3 &item) const {

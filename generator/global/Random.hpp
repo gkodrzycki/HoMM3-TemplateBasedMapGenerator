@@ -21,6 +21,12 @@ class RNG {
     int nextInt(int min, int max);
     float nextFloat();
     float nextFloat(float min, float max);
+    double nextDouble();
+    double nextDouble(double min, double max);
+    double nextDoubleRounded(double min, double max);
+    bool nextBool();
+    bool nextBool(float probability);
+    int getSeed();
 
     // A fixed random number for an item. Items of a list are chosen and ordered by it, so the
     // result stays the same when other items join or leave the list.
@@ -34,6 +40,8 @@ class RNG {
     int pickWeighted(const vector<string> &names, const vector<double> &weights) const;
     template <typename T> void shuffle(vector<T> &items) const;
     template <typename T, typename KeyFn> void shuffle(vector<T> &items, KeyFn key) const;
+    template <typename T> T getRandomFromVector(vector<T> &vec);
+    template <typename T> int getRandomWeightedIndex(const vector<T> &weights);
 
   private:
     RNG(uint64_t key, int originalSeed);
@@ -77,4 +85,35 @@ template <typename T, typename KeyFn> void RNG::shuffle(vector<T> &items, KeyFn 
 
 template <typename T> void RNG::shuffle(vector<T> &items) const {
     shuffle(items, [](const T &item) -> const T & { return item; });
+}
+
+template <typename T> T RNG::getRandomFromVector(vector<T> &vec) {
+    if (vec.empty()) {
+        throw runtime_error("Cannot get random element from an empty vector");
+    }
+    return vec[nextInt(0, vec.size() - 1)];
+}
+
+template <typename T> int RNG::getRandomWeightedIndex(const vector<T> &weights) {
+    if (weights.empty()) {
+        throw runtime_error("Cannot get random weighted index from an empty vector");
+    }
+
+    T totalWeight = accumulate(weights.begin(), weights.end(), static_cast<T>(0));
+    if (totalWeight <= 0) {
+        throw runtime_error("Total weight must be positive");
+    }
+
+    uniform_real_distribution<T> dis(0, totalWeight);
+    T randomValue = dis(gen);
+
+    T cumulativeWeight = 0;
+    for (size_t i = 0; i < weights.size(); ++i) {
+        cumulativeWeight += weights[i];
+        if (randomValue < cumulativeWeight) {
+            return static_cast<int>(i);
+        }
+    }
+
+    return static_cast<int>(weights.size() - 1);
 }
