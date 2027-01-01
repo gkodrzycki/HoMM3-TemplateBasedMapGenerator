@@ -427,9 +427,9 @@ static int town(lua_State *L) {
             (*h3m)->h3m.players[owner]->roe.town_types = 0x10;
         if (strcmp(town, "Dungeon") == 0)
             (*h3m)->h3m.players[owner]->roe.town_types = 0x20;
-        if (strcmp(town, "Fortress") == 0)
-            (*h3m)->h3m.players[owner]->roe.town_types = 0x40;
         if (strcmp(town, "Stronghold") == 0)
+            (*h3m)->h3m.players[owner]->roe.town_types = 0x40;
+        if (strcmp(town, "Fortress") == 0)
             (*h3m)->h3m.players[owner]->roe.town_types = 0x80;
         if (strcmp(town, "Random Town") == 0)
             (*h3m)->h3m.players[owner]->roe.town_types = 0xFF;

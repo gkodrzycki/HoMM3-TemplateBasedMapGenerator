@@ -1,6 +1,6 @@
 #include "./ZonePlacer.hpp"
 
-ZonePlacer::ZonePlacer(Map &map) : map(map) {}
+ZonePlacer::ZonePlacer(Map &map) : map(map), rng(map.getRNG().fork("zone layout")) {}
 
 void ZonePlacer::initZones() {
     TemplateInfo templateInfo = map.getTemplateInfo();
@@ -86,7 +86,6 @@ void ZonePlacer::claimAbstractTile(int zoneID, int3 zoneCenter) {
             filteredTiles.push_back(tile);
         }
     }
-    RNG &rng = map.getRNG();
     rng.shuffle(filteredTiles);
 
     if (filteredTiles.empty()) {
@@ -137,8 +136,6 @@ void ZonePlacer::generateAbstractGrid() {
     gridN = ceil(sqrt(totalSize)) + 3;
 
     initGrid();
-
-    RNG &rng = map.getRNG();
 
     struct ZonePos {
         int id;
@@ -441,16 +438,14 @@ void ZonePlacer::calculateZoneCenters() {
     }
 }
 void ZonePlacer::roughenBoundaries() {
-    auto &rng = map.getRNG();
-
     FastNoiseLite noiseX, noiseY;
     noiseX.SetNoiseType(FastNoiseLite::NoiseType_Perlin);
     noiseX.SetFrequency(0.04f);
-    noiseX.SetSeed(rng.getSeed());
+    noiseX.SetSeed(map.getRNG().fork("zone border x").nextInt());
 
     noiseY.SetNoiseType(FastNoiseLite::NoiseType_Perlin);
     noiseY.SetFrequency(0.04f);
-    noiseY.SetSeed(rng.getSeed() + 1000);
+    noiseY.SetSeed(map.getRNG().fork("zone border y").nextInt());
 
     int mapWidth = map.getWidth(), mapHeight = map.getHeight();
     float strength = 6.0f;

@@ -128,8 +128,9 @@ sudo ln -s "$(pkg-config --variable=libdir lua5.4)/liblua5.4.so" /usr/lib/liblua
 ## Running generator
 ```
 make
-./Generator [--seed <number>] [--location <path>]
+./Generator [--template <file>] [--seed <number>] [--location <path>]
 ```
+`./Generator --help` lists all options. The same seed, template and version give the same map.
 
 ## Enable pre-commit:
 ```bash

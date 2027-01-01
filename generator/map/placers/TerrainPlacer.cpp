@@ -6,9 +6,12 @@ vector<vector<int3>> TerrainPlacer::collectObstacleComponents() {
     int width  = map.getWidth();
     int height = map.getHeight();
 
+    // One zone at a time, so that scenery keeps to its own terrain and a change in one zone leaves
+    // the scenery of the others alone.
+    int zoneID    = 0;
     auto passable = [&](const int3 &pos) {
         auto tile = map.getTile(pos);
-        return tile && tile->isTileType("OBb");
+        return tile && tile->isTileType("OBb") && tile->getZoneID() == zoneID;
     };
 
     auto neighbours = [&](const int3 &pos) {
@@ -27,6 +30,7 @@ vector<vector<int3>> TerrainPlacer::collectObstacleComponents() {
                 continue;
 
             int3 start(x, y, 0);
+            zoneID = map.getTile(start)->getZoneID();
             if (!passable(start))
                 continue;
 
@@ -212,7 +216,7 @@ void TerrainPlacer::loadObstacleInfo() {
 
     // Sort each terrain's list by tile count descending - try to pack largest first
     for (auto &[terrain, templates] : cachedObstaclesByTerrain) {
-        sort(templates.begin(), templates.end(), [](const Obstacle &a, const Obstacle &b) {
+        stable_sort(templates.begin(), templates.end(), [](const Obstacle &a, const Obstacle &b) {
             return a.getTileCount() > b.getTileCount();
         });
     }
@@ -270,14 +274,18 @@ void TerrainPlacer::placeObstacleComponent(const vector<int3> &component) {
                 // Pick a random variant from templates with the exact same shape
                 vector<Obstacle> sameShape;
                 for (const auto &t : templates) {
-                    if (t.getSize() == templ.getSize() && t.getRealSize() == templ.getRealSize())
+                    if (t.getSize() == templ.getSize() && t.getRealSize() == templ.getRealSize() &&
+                        canPlaceTemplateAtAnchor(t, anchor, remaining))
                         sameShape.push_back(t);
                 }
 
                 if (sameShape.empty())
                     continue;
 
-                const Obstacle chosen = map.getRNG().getRandomFromVector(sameShape);
+                const Obstacle chosen =
+                    map.getRNG()
+                        .fork("scenery", {anchor.x, anchor.y})
+                        .pick(sameShape, [](const Obstacle &o) { return o.getObstacleName(); });
 
                 auto obstaclePtr = make_shared<Obstacle>(chosen);
                 obstaclePtr->setPosition(anchor);
@@ -316,7 +324,10 @@ void TerrainPlacer::placeObstacleComponent(const vector<int3> &component) {
                 if (t.getTileCount() == 1)
                     singles.push_back(t);
             if (!singles.empty())
-                name = map.getRNG().getRandomFromVector(singles).getName();
+                name = map.getRNG()
+                           .fork("scenery", {fallbackPos.x, fallbackPos.y})
+                           .pick(singles, [](const Obstacle &o) { return o.getObstacleName(); })
+                           .getObstacleName();
         }
 
         auto obstaclePtr = make_shared<Obstacle>(name, fallbackPos, "Obstacle", int3(1, 1, 0),
@@ -339,7 +350,7 @@ void TerrainPlacer::generateNoise() {
     AutomataConfig config{width,      height,        initialFillProbability,
                           birthLimit, survivalLimit, smoothingIterations};
     CellularAutomata automata(config);
-    automata.generate(this->map);
+    automata.generate(this->map, map.getRNG().fork("obstacles"));
     auto grid = automata.getGrid();
 
     for (int y = 0; y < height; y++) {
@@ -369,7 +380,9 @@ void TerrainPlacer::generateNoise() {
                 continue;
 
             if (isFreeRect(x, y, rectWidth, rectHeight)) {
-                automataSmallRect.generateSmallRectangle(this->map, rectWidth, rectHeight, x, y);
+                automataSmallRect.generateSmallRectangle(
+                    this->map, map.getRNG().fork("obstacles in open area", {x, y}), rectWidth,
+                    rectHeight, x, y);
                 auto subGrid = automataSmallRect.getGrid();
 
                 for (int dy = 0; dy < rectHeight; dy++) {

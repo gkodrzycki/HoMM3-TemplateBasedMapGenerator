@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const { execFile } = require("child_process");
+const crypto = require("crypto");
 const path = require("path");
 const fs = require("fs");
 
@@ -12,8 +13,28 @@ const PORT = process.env.PORT || 3000;
 // ========================
 const BASE_DIR = __dirname;
 
-const GENERATOR_PATH = path.join(BASE_DIR, "../../Generator");
-const OUTPUT_DIR = path.join(BASE_DIR, "output");
+const GENERATOR_DIR = path.join(BASE_DIR, "../..");
+const GENERATOR_PATH = path.join(GENERATOR_DIR, "Generator");
+const STATS_DIR = path.join(GENERATOR_DIR, "stats");
+
+// Maps are kept per version of the generator, so a new version never serves old maps
+function generatorVersion() {
+    const files = [
+        GENERATOR_PATH,
+        path.join(GENERATOR_DIR, "dist/homm3lua.so"),
+        path.join(GENERATOR_DIR, "JebusCross.json"),
+        ...(fs.existsSync(STATS_DIR)
+            ? fs.readdirSync(STATS_DIR).sort().map(name => path.join(STATS_DIR, name))
+            : [])
+    ];
+    const hash = crypto.createHash("sha256");
+    for (const file of files) {
+        if (fs.existsSync(file) && fs.statSync(file).isFile()) hash.update(fs.readFileSync(file));
+    }
+    return hash.digest("hex").slice(0, 12);
+}
+
+const OUTPUT_DIR = path.join(BASE_DIR, "output", generatorVersion());
 const FRONTEND_DIR = path.join(BASE_DIR, "../frontend");
 
 // ========================
@@ -32,7 +53,16 @@ if (!fs.existsSync(OUTPUT_DIR)) {
 // ========================
 // CORE GENERATION LOGIC
 // ========================
+let runs = 0;
+
 function runGenerator(seed, res) {
+    if (!Number.isInteger(seed) || seed < 0 || seed > 2147483647) {
+        return res.status(400).json({
+            ok: false,
+            error: "The seed must be a whole number from 0 to 2147483647"
+        });
+    }
+
     const fileName = `map_${seed}.h3m`;
     const outputPath = path.join(OUTPUT_DIR, fileName);
 
@@ -62,37 +92,50 @@ function runGenerator(seed, res) {
         });
     }
 
+    // Two visitors can ask at the same time, so every run writes its own files. The finished map
+    // is then moved to its place.
+    const work = path.join(OUTPUT_DIR, `run_${process.pid}_${++runs}`);
+    const mapPath = `${work}.h3m.tmp`;
+    const scriptPath = `${work}.lua`;
+    const cleanUp = () => {
+        for (const file of [mapPath, scriptPath]) fs.rmSync(file, { force: true });
+    };
+
     // 1. Create the safety timeout wrapper variable
     let timeoutId;
 
     const child = execFile(
         GENERATOR_PATH,
-        ["--seed", String(seed), "--location", outputPath],
-        { maxBuffer: 1024 * 1024 * 50 },
+        ["--seed", String(seed), "--location", mapPath, "--script", scriptPath],
+        { cwd: GENERATOR_DIR, maxBuffer: 1024 * 1024 * 50 },
         (err, stdout, stderr) => {
 
             // 2. Clear the timeout immediately when the process finishes!
             if (timeoutId) clearTimeout(timeoutId);
 
+            if (!err && fs.existsSync(mapPath)) fs.renameSync(mapPath, outputPath);
+            cleanUp();
+
             if (err) {
-                console.error("❌ Generator error:");
+                console.error(`❌ Generator error for seed ${seed}:`);
                 console.error(stderr || err.message);
 
                 // Check if the error was caused by our manual timeout kill
-                if (err.signal === 'SIGKILL') {
+                if (err.signal === 'SIGKILL' || err.code === 2) {
                     return res.status(504).json({
                         ok: false,
-                        error: "Generation timed out"
+                        error: `The map for seed ${seed} took too long. Please try another seed.`
                     });
                 }
 
                 return res.status(500).json({
                     ok: false,
-                    error: stderr?.toString() || err.message
+                    error: `No map could be made for seed ${seed}. Please try another seed.`
                 });
             }
 
             console.log(stdout);
+            if (stderr) console.warn(stderr); // warnings about things that did not fit
 
             // verify output file exists
             if (!fs.existsSync(outputPath)) {

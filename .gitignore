@@ -14,3 +14,9 @@ build/
 **/node_modules
 .env
 website/backend/output/**
+dist/
+homm3tools/OUTPUT/
+**/obj/
+.deps/
+*.a
+*.d

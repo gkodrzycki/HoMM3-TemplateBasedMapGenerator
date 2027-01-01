@@ -46,6 +46,7 @@ class ZonePlacer {
 
   private:
     Map &map;
+    RNG rng;
     DistanceMap distancedBetweenZones;
     GridSearchContext gridCtx;
     int gridN;

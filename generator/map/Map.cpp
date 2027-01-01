@@ -1,6 +1,7 @@
 #include "./Map.hpp"
 
-Map::Map(RNG &rng, TemplateInfo templateInfo) : rng(rng), templateInfo(templateInfo), searchCtx() {}
+Map::Map(const RNG &rng, TemplateInfo templateInfo)
+    : rng(rng), templateInfo(templateInfo), searchCtx() {}
 
 pair<int, int> Map::chooseMapSize(int minimumSize, int maximumSize) {
     vector<string> sizes;
@@ -20,7 +21,7 @@ pair<int, int> Map::chooseMapSize(int minimumSize, int maximumSize) {
         throw runtime_error("No valid map sizes available for the given range.");
     }
 
-    string mapSize = rng.getRandomFromVector(sizes);
+    string mapSize = rng.fork("map size").pick(sizes);
 
     if (mapSize == "S")
         return {36, 36};
@@ -45,7 +46,8 @@ string Map::getZoneHash(int zoneID) { return hashMap[zoneID]; }
 GroupSettingMap &Map::getGroupSettingMap() { return groupSettingMap; }
 HashMap Map::getHashMap() { return hashMap; }
 TemplateInfo Map::getTemplateInfo() { return templateInfo; }
-RNG &Map::getRNG() { return rng; }
+const vector<string> &Map::getWarnings() { return warnings; }
+const RNG &Map::getRNG() { return rng; }
 ZoneMap Map::getZoneMap() { return zoneMap; }
 const TileMap &Map::getTileMap() { return tileMap; }
 ObjectVector Map::getObjectVector() { return objectVector; }
@@ -54,6 +56,7 @@ CreatureVector Map::getCreatureVector() { return creatureVector; }
 TreasureVector Map::getTreasureVector() { return treasureVector; }
 PandoraBoxVector Map::getPandoraBoxVector() { return pandoraBoxVector; }
 MonolithVector Map::getMonolithVector() { return monolithVector; }
+const GuardValueVector &Map::getMonolithGuardValues() { return monolithGuardValues; }
 GridSearchContext &Map::getSearchCtx() { return searchCtx; }
 GuardValueMap Map::getGuardValueMap() { return guardValueMap; }
 BuildingCountMap &Map::getBuildingCountMap() { return buildingCountMap; }
@@ -70,10 +73,33 @@ void Map::addTreasure(shared_ptr<Treasure> treasure) { this->treasureVector.push
 void Map::addPandoraBox(shared_ptr<PandoraBox> pandoraBox) {
     this->pandoraBoxVector.push_back(pandoraBox);
 }
-void Map::addMonoliths(shared_ptr<Object> monolithFrom, shared_ptr<Object> monolithDest) {
+void Map::addMonoliths(shared_ptr<Object> monolithFrom, shared_ptr<Object> monolithDest,
+                       int guardValue) {
     this->monolithVector.push_back({monolithFrom, monolithDest});
+    this->monolithGuardValues.push_back(guardValue);
 }
 void Map::addGuardValue(int3 pos, int value) { this->guardValueMap[pos] = value; }
+void Map::warn(const string &text) {
+    warnings.push_back(text);
+    cerr << "Warning: " << text << "\n";
+}
+
+void Map::measureDistances(const int3 &start, int zoneID, int obstacleSteps) {
+    auto neighbours = [](const int3 &p) {
+        array<int3, 8> out;
+        for (int i = 0; i < 8; i++)
+            out[i] = p + directions8[i];
+        return out;
+    };
+    auto passable = [&](const int3 &p) {
+        auto tile = getTile(p);
+        return tile && tile->getZoneID() == zoneID && !tile->isTileType("BT");
+    };
+    auto cost = [&](const int3 &, const int3 &b) {
+        return getTile(b)->isTileType("bO") ? obstacleSteps : 1;
+    };
+    dijkstra_reachability(searchCtx, start, neighbours, passable, cost);
+}
 
 void Map::fixReachability() {
     // Iterate over all zones and check if they are reachable from the starting zone (the one with
@@ -146,7 +172,19 @@ void Map::fixReachability() {
             if (getTile(pos)->isTileType("T")) {
                 pos = pos + obj->getEntryPoint();
             }
+            if (getTile(pos)->isTileType("T")) {
+                // A blocked entrance is entered from the sides or from below, not from above
+                int3 entrance = pos;
+                for (int3 step : {int3(0, 1, 0), int3(-1, 1, 0), int3(1, 1, 0), int3(-1, 0, 0),
+                                  int3(1, 0, 0)}) {
+                    if (reach_dist(ctx, entrance + step) < reach_dist(ctx, pos))
+                        pos = entrance + step;
+                }
+            }
             if (reach_dist(ctx, pos.x, pos.y) == numeric_limits<int>::max()) {
+                if (getTile(obj->getPosition())->getZoneID() == zoneID)
+                    warn(obj->getName() + " at " + obj->getPosition().toString() +
+                         " cannot be reached");
                 continue;
             }
             if (reach_dist(ctx, pos.x, pos.y) == 0) {
@@ -337,13 +375,7 @@ void Map::fixNeighbourTiles(const int3 &pos, const int3 &size, const vector<stri
 }
 
 bool Map::checkPlacementConflict(const int3 &pos, const int3 &size, const string &types,
-                                 const int3 &offset, bool debug) {
-    auto zoneMap = getZoneMap();
-
-    if (debug) {
-        cerr << "debugging checkplacement conflict\n";
-    }
-
+                                 const int3 &offset, bool keepCenterFree) {
     for (int dx = 0; dx < size.x + offset.x; dx++) {
         for (int dy = 0; dy < size.y + offset.y; dy++) {
             int3 tilePos(pos.x - size.x + dx + 1, pos.y - size.y + dy + 1, pos.z);
@@ -352,12 +384,8 @@ bool Map::checkPlacementConflict(const int3 &pos, const int3 &size, const string
             if (tilePtr == nullptr)
                 return true;
 
-            if (tilePos == getZoneMap()[tilePtr->getZoneID()]->getCenter()) {
+            if (keepCenterFree && tilePos == zoneMap[tilePtr->getZoneID()]->getCenter()) {
                 return true;
-            }
-
-            if (debug) {
-                cerr << tilePos.toString() << "\n";
             }
 
             if (tilePtr->isTileType(types)) {
@@ -371,29 +399,29 @@ bool Map::checkPlacementConflict(const int3 &pos, const int3 &size, const string
 int3 Map::findBestDistributedPosition(const vector<int3> &freeTiles,
                                       const vector<int3> &placedSameObjects,
                                       const vector<int3> &placedAllObjects, const int3 &zoneCenter,
-                                      float tolerance, int minDistanceRelative,
+                                      const RNG &rng, float tolerance, int minDistanceRelative,
                                       int minDistanceTotal) {
     if (freeTiles.empty())
         return int3(-1, -1, -1);
 
     if (placedSameObjects.empty() && placedAllObjects.empty()) {
-        int centerThresholdSq = 8;
+        // Near the center, or as close to it as possible
+        auto distSq = [&](const int3 &pos) {
+            int dx = pos.x - zoneCenter.x;
+            int dy = pos.y - zoneCenter.y;
+            return dx * dx + dy * dy;
+        };
+        int nearest = numeric_limits<int>::max();
+        for (const auto &pos : freeTiles)
+            nearest = min(nearest, distSq(pos));
+        int thresholdSq = max(8, nearest);
 
         vector<int3> validCandidates;
         for (const auto &pos : freeTiles) {
-            int dx     = pos.x - zoneCenter.x;
-            int dy     = pos.y - zoneCenter.y;
-            int distSq = dx * dx + dy * dy;
-
-            if (distSq <= centerThresholdSq) {
+            if (distSq(pos) <= thresholdSq)
                 validCandidates.push_back(pos);
-            }
         }
-        if (validCandidates.empty()) {
-            return int3(-1, -1, -1);
-        }
-
-        return rng.getRandomFromVector(validCandidates);
+        return rng.pick(validCandidates);
     }
 
     int maxMinDistSqRelative = -1;
@@ -450,7 +478,8 @@ int3 Map::findBestDistributedPosition(const vector<int3> &freeTiles,
             return int3(-1, -1, -1);
         }
     }
-    int thresholdSq = static_cast<int>(maxMinDistSqRelative * (tolerance * tolerance));
+    // At least 1, or a place that is already used could be chosen again
+    int thresholdSq = max(1, static_cast<int>(maxMinDistSqRelative * (tolerance * tolerance)));
 
     vector<int3> validCandidates;
     for (const auto &item : tileDistances) {
@@ -458,88 +487,11 @@ int3 Map::findBestDistributedPosition(const vector<int3> &freeTiles,
             validCandidates.push_back(item.first);
         }
     }
+    if (validCandidates.empty())
+        return int3(-1, -1, -1);
 
-    return rng.getRandomFromVector(validCandidates);
+    return rng.pick(validCandidates);
 }
-
-// int3 Map::findBestDistributedPosition(const vector<int3> &freeTiles,
-//                                       const vector<int3> &placedObjects, const int3 &zoneCenter,
-//                                       RNG &rng, float tolerance, int minDistance) {
-//     if (freeTiles.empty())
-//         return int3(-1, -1, -1);
-
-//     if (placedObjects.empty()) {
-//         int minCenterDistSq = numeric_limits<int>::max();
-
-//         vector<pair<int3, int>> tileDistances;
-//         tileDistances.reserve(freeTiles.size());
-
-//         // TODO - OPTIMIZE
-//         for (const auto &pos : freeTiles) {
-//             int dx     = pos.x - zoneCenter.x;
-//             int dy     = pos.y - zoneCenter.y;
-//             int distSq = dx * dx + dy * dy;
-
-//             tileDistances.push_back({pos, distSq});
-
-//             if (distSq < minCenterDistSq) {
-//                 minCenterDistSq = distSq;
-//             }
-//         }
-
-//         int centerThresholdSq = minCenterDistSq + 8;
-
-//         vector<int3> validCandidates;
-//         for (const auto &item : tileDistances) {
-//             if (item.second <= centerThresholdSq) {
-//                 validCandidates.push_back(item.first);
-//             }
-//         }
-
-//         return rng.getRandomFromVector(validCandidates);
-//     }
-
-//     int maxMinDistSq = -1;
-//     vector<pair<int3, int>> tileDistances;
-//     tileDistances.reserve(freeTiles.size());
-
-//     for (const auto &pos : freeTiles) {
-//         int minDistToAnyObjectSq = numeric_limits<int>::max();
-
-//         for (const auto &placedPos : placedObjects) {
-//             int dx     = pos.x - placedPos.x;
-//             int dy     = pos.y - placedPos.y;
-//             int distSq = dx * dx + dy * dy;
-//             if (distSq < minDistToAnyObjectSq) {
-//                 minDistToAnyObjectSq = distSq;
-//             }
-//         }
-
-//         tileDistances.push_back({pos, minDistToAnyObjectSq});
-
-//         if (minDistToAnyObjectSq > maxMinDistSq) {
-//             maxMinDistSq = minDistToAnyObjectSq;
-//         }
-//     }
-
-//     if (minDistance > 0) {
-//         if (maxMinDistSq < minDistance * minDistance) {
-//             cerr << "Failed to find a position with minDistance " << minDistance
-//                  << " (maxMinDistSq was " << maxMinDistSq << ")\n";
-//             return int3(-1, -1, -1);
-//         }
-//     }
-//     int thresholdSq = static_cast<int>(maxMinDistSq * (tolerance * tolerance));
-
-//     vector<int3> validCandidates;
-//     for (const auto &item : tileDistances) {
-//         if (item.second >= thresholdSq) {
-//             validCandidates.push_back(item.first);
-//         }
-//     }
-
-//     return rng.getRandomFromVector(validCandidates);
-// }
 
 void Map::printMap(int debugLevel) {
 

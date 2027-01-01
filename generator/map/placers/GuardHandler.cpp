@@ -1,15 +1,13 @@
 #include "./GuardHandler.hpp"
 
-GuardHandler::GuardHandler(Map &map) : map(map), rng(map.getRNG()) {}
+GuardHandler::GuardHandler(Map &map, const RNG &rng) : map(map), rng(rng) {}
 
 int GuardHandler::getGuardLevel(GuardTypeHandler type, string zoneStrength) {
-    auto &rng = this->rng;
-
     switch (type) {
     case GuardTypeHandler::MINE:
         if (zoneStrength == "weak") {
             return rng.nextInt(1, 2);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(2, 3);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(3, 4);
@@ -19,7 +17,7 @@ int GuardHandler::getGuardLevel(GuardTypeHandler type, string zoneStrength) {
     case GuardTypeHandler::TREASURE:
         if (zoneStrength == "weak") {
             return rng.nextInt(3, 4);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(4, 5);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(5, 7);
@@ -38,7 +36,7 @@ int GuardHandler::getGuardPower(GuardTypeHandler type, string zoneStrength) {
     case GuardTypeHandler::MINE:
         if (zoneStrength == "weak") {
             return rng.nextInt(1000, 2000);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(2000, 3000);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(3000, 4000);
@@ -48,7 +46,7 @@ int GuardHandler::getGuardPower(GuardTypeHandler type, string zoneStrength) {
     case GuardTypeHandler::TREASURE:
         if (zoneStrength == "weak") {
             return rng.nextInt(2000, 3000);
-        } else if (zoneStrength == "normal") {
+        } else if (zoneStrength == "normal" || zoneStrength == "avg") {
             return rng.nextInt(3000, 4000);
         } else if (zoneStrength == "strong") {
             return rng.nextInt(4000, 5000);
@@ -106,9 +104,33 @@ string GuardHandler::getGuardCreatureId(GuardTypeHandler type, int level) {
         throw runtime_error("Failed to find guard creature id");
     }
 
-    auto &rng       = this->rng;
     int randomIndex = rng.nextInt(0, arraySize - 1);
     return creatureArray[randomIndex];
+}
+
+int GuardHandler::getFightValue(const string &creatureId) {
+    auto lower = [](string name) {
+        transform(name.begin(), name.end(), name.begin(), ::tolower);
+        return name;
+    };
+    // Read once, there are hundreds of guards on a map
+    static const std::map<string, int> fightValues = [&] {
+        ifstream file("stats/CRTRAITS.json");
+        if (!file.is_open())
+            throw runtime_error("Failed to open stats/CRTRAITS.json");
+        std::map<string, int> values;
+        for (const auto &entry : json::parse(file)) {
+            if (entry.is_object())
+                values.insert({lower(getOrDefault<string>(entry, "singular", "")),
+                               max(1, getOrDefault<int>(entry, "fight_value", 100))});
+        }
+        return values;
+    }();
+
+    auto it = fightValues.find(lower(creatureId));
+    if (it == fightValues.end())
+        throw runtime_error("No fight value for creature " + creatureId);
+    return it->second;
 }
 
 shared_ptr<Creature> GuardHandler::createGuard(GuardTypeHandler type, int3 position,
@@ -128,44 +150,7 @@ shared_ptr<Creature> GuardHandler::createGuard(GuardTypeHandler type, int3 posit
     string creatureId = getGuardCreatureId(type, level);
     int targetPower   = guardValue == -1 ? getGuardPower(type, zoneStrength) : guardValue;
 
-    ifstream file("stats/CRTRAITS.json");
-    if (!file.is_open()) {
-        cerr << "Failed to open CRTRAITS.json file." << endl;
-        return nullptr;
-    }
-
-    json traits;
-    try {
-        file >> traits;
-        file.close();
-    } catch (const json::parse_error &e) {
-        cerr << "JSON parsing error: " << e.what() << endl;
-        return nullptr;
-    }
-
-    int creatureFightValue = 100;
-    for (const auto &entry : traits) {
-        if (entry.is_object()) {
-            string singular = getOrDefault<string>(entry, "singular", "");
-
-            string searchName = creatureId;
-            transform(searchName.begin(), searchName.end(), searchName.begin(), ::tolower);
-            searchName[0] = toupper(searchName[0]);
-
-            for (size_t i = 1; i < searchName.length(); i++) {
-                if (searchName[i - 1] == ' ') {
-                    searchName[i] = toupper(searchName[i]);
-                }
-            }
-
-            if (singular == searchName) {
-                creatureFightValue = getOrDefault<int>(entry, "fight_value", 100);
-                break;
-            }
-        }
-    }
-
-    int count = max(1, targetPower / creatureFightValue);
+    int count = max(1, targetPower / getFightValue(creatureId));
 
     Creature guard = Creature(getEnumFromNameOrThrow<CreatureType>(creatureId), position, count,
                               "AGGRESSIVE", true, false, "Creature");

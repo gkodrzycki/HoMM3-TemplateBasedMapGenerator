@@ -9,7 +9,7 @@ enum class Faction;
 
 class Zone {
   public:
-    Zone(ZoneTemplate zoneTemplate, RNG &rng);
+    Zone(ZoneTemplate zoneTemplate, const RNG &rng);
 
     void setCenter(int3 center);
     void setZoneID(int zoneID);

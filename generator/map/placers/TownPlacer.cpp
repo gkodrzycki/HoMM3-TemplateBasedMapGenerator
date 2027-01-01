@@ -5,8 +5,9 @@ TownPlacer::TownPlacer(Map &map) : map(map) {}
 void TownPlacer::placeSpecificTowns(TownSettings townSettings, vector<string> &townTypes,
                                     int zoneID, bool neutral, bool upgraded,
                                     vector<int3> &freeTiles, vector<int3> &placedTowns) {
-    int3 offset(1, 1, 0);
-    auto &rng       = map.getRNG();
+    int3 offset(1, 1, 0); // the row below and the column to the right stay free
+    int3 entrance = Town().getEntryPoint();
+    int3 front    = entrance + int3(0, 1, 0);
     int ownership   = neutral ? -1 : townSettings.ownership;
     string townName = neutral ? "Neutral Town" : "Player Town";
 
@@ -45,16 +46,22 @@ void TownPlacer::placeSpecificTowns(TownSettings townSettings, vector<string> &t
 
     for (int i = 0; i < numberOfTowns; i++) {
 
-        vector<int3> currentFreeTiles;
+        // The first town becomes the center of the zone, so it may cover the old center, and it
+        // removes the obstacles in its way. The others look for a free entrance first.
+        bool first = placedTowns.empty();
+        vector<int3> openPlaces, places;
         for (const auto &pos : freeTiles) {
-            if (map.getTile(pos)->getTileType() == TileType::TILE_FREE) {
-                currentFreeTiles.push_back(pos);
-            }
+            if (map.checkPlacementConflict(pos, Town().getSize(), "BbTRr", offset, !first))
+                continue;
+            places.push_back(pos);
+            if (map.getTile(pos + front)->isTileType("F"))
+                openPlaces.push_back(pos);
         }
 
         float tolerance = (zoneType == "treasure") ? 0.6f : 0.8f;
-        int3 townPos = map.findBestDistributedPosition(currentFreeTiles, placedTowns, placedObjects,
-                                                       zoneCenter, tolerance);
+        int3 townPos    = map.findBestDistributedPosition(
+            first || openPlaces.empty() ? places : openPlaces, placedTowns, placedObjects,
+            zoneCenter - entrance, map.getRNG().fork("town position", {zoneID}), tolerance);
 
         if (map.getTemplateInfo().getDebug() > 1) {
             cerr << "Placing town in zone " << zoneID << " at position " << townPos.toString()
@@ -63,15 +70,22 @@ void TownPlacer::placeSpecificTowns(TownSettings townSettings, vector<string> &t
         }
 
         // Check if the found position is valid, if not try to find another one
-        if (townPos.x == -1)
-            throw runtime_error("Failed to find a valid position for town in zone " +
-                                to_string(zoneID) + " (zone type: " + zoneType + ")");
+        if (townPos.x == -1) {
+            string message = "no room for a town in zone " + to_string(zoneID);
+            if (!neutral)
+                throw runtime_error(message);
+            map.warn(message);
+            break;
+        }
 
-        auto townType     = rng.getRandomFromVector(townTypes);
-        auto townTypeEnum = neutral ? getEnumFromNameOrThrow<Faction>(townType)
-                                    : map.getZoneMap()[zoneID]->getFaction();
+        auto townTypeEnum = neutral
+                                ? getEnumFromNameOrThrow<Faction>(
+                                      map.getRNG()
+                                          .fork("neutral town faction", {zoneID, upgraded, i})
+                                          .pick(townTypes))
+                                : map.getZoneMap()[zoneID]->getFaction();
 
-        Town town(townTypeEnum, ownership, upgraded, townPos + offset, townName);
+        Town town(townTypeEnum, ownership, upgraded, townPos, townName);
         auto townPtr = make_shared<Town>(town);
         map.addObject(townPtr);
 
@@ -101,6 +115,11 @@ void TownPlacer::placeTowns() {
                                   }),
                         townTypes.end());
 
+        if (townTypes.empty()) {
+            townTypes = {"Castle",     "Rampart",    "Tower",   "Inferno",
+                         "Necropolis", "Dungeon",    "Stronghold", "Fortress"};
+        }
+
         auto playerTownsSettings  = map.getTemplateInfo().getZoneById(zoneID).getPlayerTowns();
         auto neutralTownsSettings = map.getTemplateInfo().getZoneById(zoneID).getNeutralTowns();
 
@@ -110,11 +129,8 @@ void TownPlacer::placeTowns() {
             for (int y = 0; y < mapHeight; y++) {
                 int3 pos(x, y, 0);
                 auto tile = map.getTile(pos);
-                if (tile->getZoneID() == zoneID && tile->getTileType() == TileType::TILE_FREE) {
-                    if (!isInside(3, 3, mapWidth - 3, mapHeight - 3, pos) ||
-                        map.checkPlacementConflict(pos, int3(5, 3, 0), "BbTRr", int3(1, 1, 0))) {
-                        continue;
-                    }
+                if (tile->getZoneID() == zoneID && tile->isTileType("FO") &&
+                    isInside(4, 4, mapWidth - 2, mapHeight - 2, pos)) {
                     freeTiles.push_back(pos);
                 }
             }
@@ -135,7 +151,7 @@ void TownPlacer::placeTowns() {
                            placedTowns);
 
         if (placedTowns.size() > 0) {
-            map.getZoneMap()[zoneID]->setCenter(placedTowns[0] + int3(-2, 0, 0));
+            map.getZoneMap()[zoneID]->setCenter(placedTowns[0] + Town().getEntryPoint());
         }
     }
 }

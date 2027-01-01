@@ -7,6 +7,10 @@ ObjectPlacer::ObjectPlacer(Map &map) : map(map) {
 void ObjectPlacer::placeTreasure(string treasureName, int3 pos) {
     Treasure treasure(1, pos, treasureName);
     auto treasurePtr = make_shared<Treasure>(treasure);
+    for (const auto &def : treasureInfo.allObjects) {
+        if (def.objectName == treasureName)
+            treasurePtr->setEntryPoint(def.entryPoint);
+    }
     map.addTreasure(treasurePtr);
 }
 
@@ -34,23 +38,20 @@ void ObjectPlacer::placeMine(int3 pos, MineType mineType) {
 void ObjectPlacer::placeMines() {
     int mapWidth  = map.getWidth();
     int mapHeight = map.getHeight();
-    RNG &rng      = map.getRNG();
 
-    int3 mineOffset = int3(1, 1, 0);
+    int3 mineSize   = int3(4, 2, 0); // the largest mine
+    int3 mineOffset = int3(1, 1, 0); // the row below and the column to the right stay free
+    int3 mineFront  = int3(-1, 1, 0);
 
     std::map<int, vector<int3>> zoneTiles;
 
     for (int x = 0; x < mapWidth; x++) {
         for (int y = 0; y < mapHeight; y++) {
             int3 tilePos = int3(x, y, 0);
-            auto tile    = map.getTile(tilePos);
-            int zoneID   = tile->getZoneID();
-            if (tile->isTileType("F")) {
-                if (!isInside(2, 2, mapWidth - 2, mapHeight - 2, tilePos) ||
-                    map.checkPlacementConflict(tilePos, int3(4, 2, 0), "BbTRr", mineOffset)) {
-                    continue;
-                }
-                zoneTiles[zoneID].push_back(tilePos);
+            if (map.getTile(tilePos)->isTileType("FO") &&
+                isInside(2, 2, mapWidth - 2, mapHeight - 2, tilePos) &&
+                !map.checkPlacementConflict(tilePos, mineSize, "BbTRr", mineOffset)) {
+                zoneTiles[map.getTile(tilePos)->getZoneID()].push_back(tilePos);
             }
         }
     }
@@ -64,7 +65,6 @@ void ObjectPlacer::placeMines() {
         auto minimumMinesCount =
             map.getTemplateInfo().getZoneById(zoneID).getMinimumMines().mineCounts;
 
-        vector<int3> placedMines;
         vector<int3> placedObjects;
         auto objectVector = map.getObjectVector();
         for (const auto &object : objectVector) {
@@ -77,21 +77,28 @@ void ObjectPlacer::placeMines() {
 
         vector<int3> minePositions;
         vector<MineType> mineTypeOrder;
-
-        int totalMinesToPlace = 0;
         for (const auto &[mineType, count] : minimumMinesCount) {
-            totalMinesToPlace += count;
             for (int i = 0; i < count; i++)
                 mineTypeOrder.push_back(mineType);
         }
-        rng.shuffle(mineTypeOrder);
+        int totalMinesToPlace = mineTypeOrder.size();
+
+        // The order comes from the kind of zone, not from the mine counts: zones of a group get the
+        // same order, and one more mine in a zone does not reorder the others.
+        std::map<MineType, int> seen;
+        map.getRNG()
+            .fork("mine order " + zoneType)
+            .shuffle(mineTypeOrder, [&](MineType mineType) {
+                return getEnumName(mineType) + to_string(seen[mineType]++);
+            });
 
         // want to keep sawmill and ore pit on first and second place
-        for (size_t i = 0; i < mineTypeOrder.size(); i++) {
-            if (mineTypeOrder[i] == MineType::MINE_SAWMILL && i != 0) {
-                swap(mineTypeOrder[i], mineTypeOrder[0]);
-            } else if (mineTypeOrder[i] == MineType::MINE_ORE_PIT && i != 1) {
-                swap(mineTypeOrder[i], mineTypeOrder[1]);
+        auto next = mineTypeOrder.begin();
+        for (MineType first : {MineType::MINE_SAWMILL, MineType::MINE_ORE_PIT}) {
+            auto it = find(next, mineTypeOrder.end(), first);
+            if (it != mineTypeOrder.end()) {
+                rotate(next, it, it + 1);
+                next++;
             }
         }
 
@@ -101,64 +108,62 @@ void ObjectPlacer::placeMines() {
             groupSettingMap[zoneHash]->setOrder(mineTypeOrder);
         }
 
+        // Places a player can get to. Obstacles on the way do not matter, fixReachability opens them.
+        auto &ctx = map.getSearchCtx();
+        map.measureDistances(zone->getCenter(), zoneID);
+        auto &tiles = zoneTiles[zoneID];
+        tiles.erase(remove_if(tiles.begin(), tiles.end(),
+                              [&](const int3 &pos) {
+                                  return reach_dist(ctx, pos + mineFront) ==
+                                         numeric_limits<int>::max();
+                              }),
+                    tiles.end());
+
         for (int i = 0; i < totalMinesToPlace; i++) {
+            // Free places first, then places on obstacles
+            vector<int3> freeTiles;
+            for (const auto &pos : tiles) {
+                if (map.getTile(pos)->isTileType("F"))
+                    freeTiles.push_back(pos);
+            }
             float tolerance = (zoneType == "treasure") ? 0.6f : 0.8f;
             int3 minePos    = map.findBestDistributedPosition(
-                zoneTiles[zoneID], placedMines, placedObjects, zone->getCenter(), tolerance, -1, 2);
+                freeTiles.empty() ? tiles : freeTiles, minePositions, placedObjects,
+                zone->getCenter(), map.getRNG().fork("mine position", {zoneID}), tolerance, -1, 2);
 
             if (minePos.x == -1)
                 break;
 
             minePositions.push_back(minePos);
-            placedMines.push_back(minePos);
+            tiles.erase(remove_if(tiles.begin(), tiles.end(),
+                                  [&](const int3 &pos) {
+                                      return abs(pos.x - minePos.x) < mineSize.x + mineOffset.x &&
+                                             abs(pos.y - minePos.y) < mineSize.y + mineOffset.y;
+                                  }),
+                        tiles.end());
         }
 
-        vector<bool> used(minePositions.size(), false);
+        // The first mine goes to the place nearest to the zone center, the next one to the place
+        // nearest to the first, and so on.
         int3 current = zone->getCenter();
-
-        for (size_t i = 0; i < mineTypeOrder.size() && i < minePositions.size(); i++) {
-
-            auto passable = [&](const int3 &p) -> bool {
-                auto tile = map.getTile(p);
-                if (!tile)
-                    return false;
-                if (tile->isTileType("BbOT"))
-                    return false;
-                return true;
-            };
-            auto neighbours = [&](const int3 &p) {
-                vector<int3> out;
-                for (int k = 0; k < 8; k++) {
-                    int3 nxt = p + directions8[k];
-                    if (passable(nxt))
-                        out.push_back(nxt);
-                }
-                return out;
-            };
-
-            auto bfsDist = bfs_distances<int3>(current, neighbours);
-
-            int bestIdx  = -1;
-            int bestDist = numeric_limits<int>::max();
-
-            for (size_t j = 0; j < minePositions.size(); j++) {
-                if (used[j])
-                    continue;
-                auto it = bfsDist.find(minePositions[j]);
-                if (it == bfsDist.end())
-                    continue; // unreachable
-                if (it->second < bestDist) {
-                    bestDist = it->second;
-                    bestIdx  = j;
-                }
-            }
-
-            if (bestIdx == -1)
+        size_t placed = 0;
+        for (; placed < mineTypeOrder.size() && !minePositions.empty(); placed++) {
+            map.measureDistances(current, zoneID);
+            auto nearest = min_element(minePositions.begin(), minePositions.end(),
+                                       [&](const int3 &a, const int3 &b) {
+                                           return reach_dist(ctx, a + mineFront) <
+                                                  reach_dist(ctx, b + mineFront);
+                                       });
+            if (reach_dist(ctx, *nearest + mineFront) == numeric_limits<int>::max())
                 break;
 
-            used[bestIdx] = true;
-            placeMine(minePositions[bestIdx], mineTypeOrder[i]);
-            current = minePositions[bestIdx];
+            placeMine(*nearest, mineTypeOrder[placed]);
+            current = *nearest + mineFront;
+            minePositions.erase(nearest);
+        }
+        for (; placed < mineTypeOrder.size(); placed++) {
+            map.warn("no room for " + getEnumName(mineTypeOrder[placed]) + " in zone " +
+                     to_string(zoneID));
         }
     }
 }
@@ -183,14 +188,15 @@ void ObjectPlacer::placeMineResources() {
 }
 
 void ObjectPlacer::placeAnchoredObjects() {
-    auto &rng = map.getRNG();
-
     for (auto &[zoneID, zone] : map.getZoneMap()) {
         const auto rules = map.getTemplateInfo().getZoneById(zoneID).getAnchoredObjects();
         if (rules.empty())
             continue;
 
-        for (const auto &rule : rules) {
+        for (size_t ruleID = 0; ruleID < rules.size(); ruleID++) {
+            const auto &rule = rules[ruleID];
+            const RNG rng    = map.getRNG().fork("anchored object", {zoneID, (int)ruleID});
+
             // Default anchor: zone center. Optional explicit castle anchor.
             int3 anchorEntry = zone->getCenter();
             if (rule.anchor == "castle") {
@@ -226,88 +232,58 @@ void ObjectPlacer::placeAnchoredObjects() {
                                     "' not found in treasureInfo.json");
             }
 
-            auto passable = [&](const int3 &p) -> bool {
-                auto tile = map.getTile(p);
-                if (!tile)
-                    return false;
-                if (tile->getZoneID() != zoneID)
-                    return false;
-                if (tile->isTileType("BbOT"))
-                    return false;
-                return true;
+            // Best is the wanted distance or up to 5 steps more, then up to 5 steps less, then the
+            // same on obstacles, then any other distance.
+            const int radius = 5;
+            const int wanted = rule.distance;
+            auto penalty     = [&](int distance, bool free) {
+                int more = distance - wanted;
+                if (abs(more) > radius)
+                    return 1000 + abs(more);
+                return (more >= 0 ? more : radius - more) + (free ? 0 : 100);
             };
 
-            auto neighbours = [&](const int3 &p) {
-                vector<int3> out;
-                for (int k = 0; k < 8; k++) {
-                    int3 nxt = p + directions8[k];
-                    if (passable(nxt))
-                        out.push_back(nxt);
+            map.measureDistances(anchorEntry, zoneID);
+            vector<pair<int, int3>> candidates; // penalty, position
+            for (int x = 0; x < map.getWidth(); x++) {
+                for (int y = 0; y < map.getHeight(); y++) {
+                    int3 entryTile(x, y, 0);
+                    int distance = reach_dist(map.getSearchCtx(), entryTile);
+                    auto tile    = map.getTile(entryTile);
+                    if (distance == numeric_limits<int>::max() || !tile->isTileType("FO"))
+                        continue;
+                    int3 objectPos = entryTile - objDef->entryPoint;
+                    if (!map.checkPlacementConflict(objectPos, objDef->size, "BoTRrG",
+                                                    int3(1, 1, 0)))
+                        candidates.push_back(
+                            {penalty(distance, tile->isTileType("F")), objectPos});
                 }
-                return out;
-            };
-
-            auto bfsDist = bfs_distances<int3>(anchorEntry, neighbours);
-
-            // Bounds:    [Distance - 5, Distance + 5].
-            // Preferred: [Distance, Distance + 5]
-            // Fallback:  [Distance - 5, Distance)
-            const int radius     = 5;
-            const int dist       = rule.distance;
-            const int lowerBound = max(0, dist - radius);
-            const int upperBound = dist + radius;
-
-            vector<pair<int, int3>> candidatesWithDist;
-            for (const auto &[entryTile, dist] : bfsDist) {
-                if (dist < lowerBound || dist > upperBound)
-                    continue;
-                auto tile = map.getTile(entryTile);
-                if (!tile || !tile->isTileType("F"))
-                    continue;
-                int3 objectPos = entryTile - objDef->entryPoint;
-                if (map.checkPlacementConflict(objectPos, objDef->size, "BoTRr", int3(1, 1, 0)))
-                    continue;
-                candidatesWithDist.push_back({dist, objectPos});
             }
+            sort(candidates.begin(), candidates.end());
 
-            if (candidatesWithDist.empty()) {
-                throw runtime_error("No valid placement for anchored object '" + rule.objectName +
-                                    "' in zone " + to_string(zoneID) +
-                                    " (minDistance=" + to_string(dist) + ")");
-            }
-
-            // Sort so the nearest valid position to minDistance comes first.
-            sort(candidatesWithDist.begin(), candidatesWithDist.end(),
-                 [dist](const pair<int, int3> &a, const pair<int, int3> &b) {
-                     const bool aHigh = a.first >= dist;
-                     const bool bHigh = b.first >= dist;
-                     if (aHigh != bHigh)
-                         return aHigh;
-                     return aHigh ? (a.first < b.first) : (a.first > b.first);
-                 });
-
-            for (int c = 0; c < rule.count && !candidatesWithDist.empty(); c++) {
-                int nearestDist = candidatesWithDist.front().first;
-                vector<int3> shell;
-                for (const auto &[d, pos] : candidatesWithDist) {
-                    if (d == nearestDist)
-                        shell.push_back(pos);
-                    else
-                        break;
+            for (int c = 0; c < rule.count; c++) {
+                if (candidates.empty()) {
+                    map.warn("no room for " + rule.objectName + " in zone " + to_string(zoneID));
+                    break;
+                }
+                vector<int3> best;
+                for (const auto &[p, pos] : candidates) {
+                    if (p == candidates[0].first)
+                        best.push_back(pos);
                 }
 
-                int3 chosenPos = rng.getRandomFromVector(shell);
+                int3 chosenPos = rng.pick(best);
                 placeTreasure(rule.objectName, chosenPos);
                 map.fixNeighbourTiles(chosenPos, objDef->size, objDef->realSize, zoneID,
                                       int3(0, 0, 0));
                 // Remove candidates now conflicting with the placed object.
-                candidatesWithDist.erase(
-                    remove_if(candidatesWithDist.begin(), candidatesWithDist.end(),
-                              [&](const pair<int, int3> &p) {
-                                  return map.checkPlacementConflict(p.second, objDef->size, "BoTRr",
-                                                                    int3(1, 1, 0));
-                              }),
-                    candidatesWithDist.end());
+                candidates.erase(remove_if(candidates.begin(), candidates.end(),
+                                           [&](const pair<int, int3> &p) {
+                                               return map.checkPlacementConflict(
+                                                   p.second, objDef->size, "BoTRrG",
+                                                   int3(1, 1, 0));
+                                           }),
+                                 candidates.end());
             }
         }
     }
@@ -315,7 +291,8 @@ void ObjectPlacer::placeAnchoredObjects() {
 
 double ObjectPlacer::evalTreasureCandidate(int3 candidatePosition,
                                            vector<vector<int>> &tilesTreeCount,
-                                           vector<int3> &freeTiles, int acceptableBlockedTiles) {
+                                           const vector<int3> &reachableTiles,
+                                           int acceptableBlockedTiles) {
     double score = 0.0;
 
     for (int i = 0; i < 8; i++) {
@@ -341,17 +318,6 @@ double ObjectPlacer::evalTreasureCandidate(int3 candidatePosition,
             return false;
         return true;
     };
-    auto passableWithoutCandidate = [&](const int3 &p) -> bool {
-        auto tile = map.getTile(p);
-        if (!tile)
-            return false;
-        if (tile->isTileType("BbOT"))
-            return false;
-        if (tile->getZoneID() != map.getTile(candidatePosition)->getZoneID())
-            return false;
-        return true;
-    };
-
     auto neighbours8 = [&](const int3 &p) {
         std::array<int3, 8> out;
         for (int i = 0; i < 8; i++)
@@ -367,27 +333,25 @@ double ObjectPlacer::evalTreasureCandidate(int3 candidatePosition,
         return numeric_limits<double>::min();
 
     auto &ctx = map.getSearchCtx();
-    auto claimedTilesWithoutCandidate =
-        bfs_claim_xy(ctx, source, neighbours8, passableWithoutCandidate);
-    auto claimedTilesWithCandidate = bfs_claim_xy(ctx, source, neighbours8, passableWithCandidate);
+    bfs_claim_xy(ctx, source, neighbours8, passableWithCandidate);
+    auto reached = [&](const int3 &p) {
+        return isInside(0, 0, ctx.W, ctx.H, p) && !ctx.fresh(ctx.idx(p));
+    };
 
+    // Tiles that nobody gets to, or next to, without passing the guard
     int blockedTiles = 0;
-    for (auto &tilePos : freeTiles) {
-        if (claimedTilesWithCandidate[ctx.idx(tilePos)] == 0 &&
-            claimedTilesWithoutCandidate[ctx.idx(tilePos)] == 2) {
-            bool isBlocked = true;
-            for (int i = 0; i < 8; i++) {
-                auto neighborPos = tilePos + directions8[i];
-                if (!map.getTile(neighborPos))
-                    continue;
-                if (claimedTilesWithCandidate[ctx.idx(neighborPos)] == 2) {
-                    isBlocked = false;
-                    break;
-                }
+    for (const auto &tilePos : reachableTiles) {
+        if (reached(tilePos))
+            continue;
+        bool isBlocked = true;
+        for (int i = 0; i < 8; i++) {
+            if (reached(tilePos + directions8[i])) {
+                isBlocked = false;
+                break;
             }
-            if (isBlocked) {
-                blockedTiles++;
-            }
+        }
+        if (isBlocked) {
+            blockedTiles++;
         }
     }
     if (blockedTiles < acceptableBlockedTiles) {
@@ -480,7 +444,8 @@ vector<int3> ObjectPlacer::getPossibleTreasurePositions(int3 candidatePosition) 
     return possiblePositions;
 }
 
-bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desiredValue) {
+bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desiredValue,
+                                               const RNG &rng) {
     int currentValue    = 0;
     bool placedAnything = false;
 
@@ -509,7 +474,7 @@ bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desir
             bool canPlace = false;
             for (int i = 0; i < 3; i++) {
                 int3 objectPos = candidatePosition + offsets[i] - object.entryPoint;
-                if (map.checkPlacementConflict(objectPos, object.size, "BoTRr", int3(1, 1, 0))) {
+                if (map.checkPlacementConflict(objectPos, object.size, "BoTRrG", int3(1, 1, 0))) {
                     continue;
                 }
                 canPlace = true;
@@ -521,29 +486,31 @@ bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desir
     }
 
     if (possibleBuildings.size() != 0) {
-        vector<double> buldingsWeights;
+        vector<string> buildingNames;
+        vector<double> buildingWeights;
         for (const auto &building : possibleBuildings) {
             double weight   = building.value;
             int timesPlaced = zoneBuildingCount.find(building.objectName) != zoneBuildingCount.end()
                                   ? zoneBuildingCount.at(building.objectName)
                                   : 0;
             weight /= (1.0 + (timesPlaced * timesPlaced));
-            buldingsWeights.push_back(weight);
+            buildingNames.push_back(building.objectName);
+            buildingWeights.push_back(weight);
         }
 
-        auto pickedIndex    = map.getRNG().getRandomWeightedIndex(buldingsWeights);
+        auto pickedIndex = rng.fork("building").pickWeighted(buildingNames, buildingWeights);
         auto pickedBuilding = possibleBuildings[pickedIndex];
 
         vector<int3> possibleObjectPos;
         for (int i = 0; i < 3; i++) {
             int3 objectPos = candidatePosition + offsets[i] - pickedBuilding.entryPoint;
-            if (map.checkPlacementConflict(objectPos, pickedBuilding.size, "BoTRr",
+            if (map.checkPlacementConflict(objectPos, pickedBuilding.size, "BoTRrG",
                                            int3(1, 1, 0))) {
                 continue;
             }
             possibleObjectPos.push_back(objectPos);
         }
-        int3 randomObjectPos = map.getRNG().getRandomFromVector(possibleObjectPos);
+        int3 randomObjectPos = rng.fork("building position").pick(possibleObjectPos);
 
         placeTreasure(pickedBuilding.objectName, randomObjectPos);
         zoneBuildingCount[pickedBuilding.objectName]++;
@@ -561,7 +528,10 @@ bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desir
     if (numberOfTreasurePositions == 0)
         return placedAnything;
 
-    while (currentValue < desiredValue) {
+    rng.fork("pocket").shuffle(possibleTreasurePositions);
+    for (const int3 &randomPos : possibleTreasurePositions) {
+        if (currentValue >= desiredValue)
+            break;
 
         int differenceValue                 = desiredValue - currentValue;
         MapObjectDefinition treasureToPlace = treasureInfo.allObjects[0];
@@ -570,17 +540,6 @@ bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desir
                                                     object.category == ObjectCategory::RESOURCE)) {
                 treasureToPlace = object;
             }
-        }
-
-        if (possibleTreasurePositions.size() == 0)
-            break;
-        int3 randomPos = map.getRNG().getRandomFromVector(possibleTreasurePositions);
-
-        auto randomPosIt =
-            find(possibleTreasurePositions.begin(), possibleTreasurePositions.end(), randomPos);
-
-        if (randomPosIt != possibleTreasurePositions.end()) {
-            possibleTreasurePositions.erase(randomPosIt);
         }
 
         int quantity = 1;
@@ -645,6 +604,15 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
         }
     }
 
+    // The border can cut a corner off the zone, nobody would get to a treasure there
+    map.measureDistances(map.getZoneMap()[zoneID]->getCenter(), zoneID);
+    possiblePositions.erase(remove_if(possiblePositions.begin(), possiblePositions.end(),
+                                      [&](const int3 &pos) {
+                                          return reach_dist(map.getSearchCtx(), pos) ==
+                                                 numeric_limits<int>::max();
+                                      }),
+                            possiblePositions.end());
+
     auto objectVector = map.getObjectVector();
     for (const auto &object : objectVector) {
         if (auto mine = dynamic_pointer_cast<Mine>(object)) {
@@ -677,6 +645,8 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
     int density = treasureTier.density;
     int low     = treasureTier.low;
     int high    = treasureTier.high;
+    if (density <= 0)
+        return;
 
     float minDistanceFactor = 10.0f;
     switch (map.getWidth()) {
@@ -692,7 +662,8 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
     default:
         minDistanceFactor = 2.0f;
     }
-    float minDistanceRelative = sqrt(totalZoneArea / density / minDistanceFactor);
+    // At least one tile apart, so that every round of the loop below uses up a position
+    float minDistanceRelative = max(1.0f, sqrtf(totalZoneArea / density / minDistanceFactor));
     float minDistanceTotal    = 3;
 
     vector<int3> treasureCandidatesPruned;
@@ -724,7 +695,8 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
         eraseRoadAdjacent(treasureCandidatesPruned);
         eraseRoadAdjacent(treasureCandidates);
 
-        evaluateCandidates(treasureCandidatesPruned, possiblePositions);
+        evaluateCandidates(treasureCandidatesPruned, possiblePositions, zoneID,
+                           map.getRNG().fork("guard position", {zoneID, tier}));
     }
 
     while (true) {
@@ -741,7 +713,9 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
         } else {
             candidatePosition = map.findBestDistributedPosition(
                 possiblePositions, placedTreasures, placedObjects,
-                map.getZoneMap()[zoneID]->getCenter(), 0.8f, minDistanceRelative, minDistanceTotal);
+                map.getZoneMap()[zoneID]->getCenter(),
+                map.getRNG().fork("pickup position", {zoneID, tier}), 0.8f, minDistanceRelative,
+                minDistanceTotal);
         }
 
         if (candidatePosition.x == -1)
@@ -750,9 +724,14 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
         if (tier <= 1) {
             filterCandidates(treasureCandidatesPruned, candidatePosition, minDistanceRelative);
             filterCandidates(treasureCandidates, candidatePosition, minDistanceRelative);
+            // An earlier treasure can have taken the place
+            if (!map.getTile(candidatePosition)->isTileType("F"))
+                continue;
         }
 
-        int valueToPlace = map.getRNG().nextInt(low, high);
+        RNG rng = map.getRNG().fork("treasure",
+                                    {zoneID, tier, candidatePosition.x, candidatePosition.y});
+        int valueToPlace = rng.nextInt(low, high);
 
         if (tier >= 2) {
             vector<MapObjectDefinition> possibleTreasures;
@@ -763,13 +742,16 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
             }
 
             if (possibleTreasures.size() != 0) {
-                auto randomTreasure = map.getRNG().getRandomFromVector(possibleTreasures);
+                auto randomTreasure = rng.pick(
+                    possibleTreasures, [](const MapObjectDefinition &o) { return o.objectName; });
                 placeTreasure(randomTreasure.objectName, candidatePosition);
                 map.getTile(candidatePosition)->setTileType(TileType::TILE_OCCUPIED);
             }
 
+        } else if (monsterStrength == "none") {
+            placeTreasuresNearCandidate(candidatePosition, valueToPlace, rng);
         } else {
-            bool placedAnything = placeTreasuresNearCandidate(candidatePosition, valueToPlace);
+            bool placedAnything = placeTreasuresNearCandidate(candidatePosition, valueToPlace, rng);
             if (!placedAnything) {
                 continue;
             }
@@ -785,17 +767,17 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
 float ObjectPlacer::getModifierForTreasure(int treasureTier, string monsterStrength) {
     int strengthIndex;
 
-    if (monsterStrength == "weak") {
+    if (monsterStrength == "none") {
+        return 0.0f;
+    } else if (monsterStrength == "weak") {
         strengthIndex = 0;
-    } else if (monsterStrength == "normal") {
-        strengthIndex = 1;
     } else if (monsterStrength == "strong") {
         strengthIndex = 2;
     } else {
-        throw std::invalid_argument("Invalid monster strength: " + monsterStrength);
+        strengthIndex = 1; // normal, avg, or a template without a strength
     }
 
-    return valueOfTreasureModifiers[treasureTier][strengthIndex];
+    return valueOfTreasureModifiers[strengthIndex][treasureTier];
 }
 
 void ObjectPlacer::filterCandidates(vector<int3> &candidates, int3 placedObject,
@@ -807,7 +789,10 @@ void ObjectPlacer::filterCandidates(vector<int3> &candidates, int3 placedObject,
             out[i] = p + directions8[i];
         return out;
     };
-    auto passable = [&](const int3 &p) { return map.getTile(p)->isTileType("FRroG"); };
+    // The tile of the object itself can be blocked, the search starts there all the same.
+    auto passable = [&](const int3 &p) {
+        return p == placedObject || map.getTile(p)->isTileType("FRroG");
+    };
 
     auto sources = vector<int3>{placedObject};
 
@@ -822,7 +807,8 @@ void ObjectPlacer::filterCandidates(vector<int3> &candidates, int3 placedObject,
         candidates.end());
 }
 
-void ObjectPlacer::evaluateCandidates(vector<int3> &candidates, vector<int3> &zoneTiles) {
+void ObjectPlacer::evaluateCandidates(vector<int3> &candidates, vector<int3> &zoneTiles, int zoneID,
+                                      const RNG &rng) {
     int mapWidth               = map.getWidth();
     int mapHeight              = map.getHeight();
     int acceptableBlockedTiles = 5;
@@ -843,23 +829,40 @@ void ObjectPlacer::evaluateCandidates(vector<int3> &candidates, vector<int3> &zo
         }
     }
 
-    vector<pair<double, int3>> candidatesWithEval;
-    for (auto &candidate : candidates) {
-        candidatesWithEval.push_back(
-            {evalTreasureCandidate(candidate, tilesTreeCount, zoneTiles, acceptableBlockedTiles),
-             candidate});
+    // Free tiles that can be reached while the candidates are not guarded
+    auto neighbors8 = [&](const int3 &p) {
+        std::array<int3, 8> out;
+        for (int i = 0; i < 8; i++)
+            out[i] = p + directions8[i];
+        return out;
+    };
+    auto passable = [&](const int3 &p) {
+        auto tile = map.getTile(p);
+        return tile && tile->getZoneID() == zoneID && !tile->isTileType("BbOT");
+    };
+    auto &ctx = map.getSearchCtx();
+    bfs_claim_xy(ctx, {{2, map.getZoneMap()[zoneID]->getCenter()}}, neighbors8, passable);
+    vector<int3> reachableTiles;
+    for (const auto &tilePos : zoneTiles) {
+        if (!ctx.fresh(ctx.idx(tilePos)))
+            reachableTiles.push_back(tilePos);
     }
 
-    sort(
+    // Best first, equal ones in random order
+    rng.shuffle(candidates);
+    vector<pair<double, int3>> candidatesWithEval;
+    for (auto &candidate : candidates) {
+        candidatesWithEval.push_back({evalTreasureCandidate(candidate, tilesTreeCount,
+                                                            reachableTiles, acceptableBlockedTiles),
+                                      candidate});
+    }
+    stable_sort(
         candidatesWithEval.begin(), candidatesWithEval.end(),
         [](const pair<double, int3> &a, const pair<double, int3> &b) { return a.first > b.first; });
 
-    vector<int3> finalCandidates;
-    for (auto &[eval, candidate] : candidatesWithEval) {
-        finalCandidates.push_back(candidate);
+    for (size_t i = 0; i < candidates.size(); i++) {
+        candidates[i] = candidatesWithEval[i].second;
     }
-
-    candidates = finalCandidates;
 }
 
 vector<int3> ObjectPlacer::generateTreasureCandidates(vector<int3> &zoneTiles,
