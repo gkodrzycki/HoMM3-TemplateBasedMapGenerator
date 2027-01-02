@@ -37,7 +37,7 @@ class ObjectPlacer {
     void placeArtifact(ArtifactType artifactType, int3 pos);
     double evalTreasureCandidate(int3 candidatePosition, vector<vector<int>> &tilesTreeCount,
                                  const vector<int3> &reachableTiles, int acceptableBlockedTiles);
-    bool placeTreasuresNearCandidate(int3 candidatePosition, int desiredValue, const RNG &rng);
+    int placeTreasuresNearCandidate(int3 candidatePosition, int desiredValue, const RNG &rng);
     void placeCorrespondingResource(string objectName, int3 position, int quantity);
     vector<int3> getPossibleTreasurePositions(int3 candidatePosition);
     // int placeTreasuresNearCandidate(int3 candidatePosition, ArtifactTier tierOfTreasures);
