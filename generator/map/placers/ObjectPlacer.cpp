@@ -444,10 +444,9 @@ vector<int3> ObjectPlacer::getPossibleTreasurePositions(int3 candidatePosition) 
     return possiblePositions;
 }
 
-bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desiredValue,
-                                               const RNG &rng) {
-    int currentValue    = 0;
-    bool placedAnything = false;
+int ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desiredValue,
+                                              const RNG &rng) {
+    int currentValue = 0;
 
     auto &buildingCountMap  = map.getBuildingCountMap();
     auto &zoneBuildingCount = buildingCountMap[map.getTile(candidatePosition)->getZoneID()];
@@ -518,7 +517,6 @@ bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desir
         int zoneID = map.getTile(randomObjectPos)->getZoneID();
         map.fixNeighbourTiles(randomObjectPos, pickedBuilding.size, pickedBuilding.realSize, zoneID,
                               int3(0, 0, 0));
-        placedAnything = true;
         currentValue += pickedBuilding.value;
     }
 
@@ -526,7 +524,7 @@ bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desir
 
     int numberOfTreasurePositions = possibleTreasurePositions.size();
     if (numberOfTreasurePositions == 0)
-        return placedAnything;
+        return currentValue;
 
     rng.fork("pocket").shuffle(possibleTreasurePositions);
     for (const int3 &randomPos : possibleTreasurePositions) {
@@ -553,11 +551,10 @@ bool ObjectPlacer::placeTreasuresNearCandidate(int3 candidatePosition, int desir
         }
 
         map.getTile(randomPos)->setTileType(TileType::TILE_OCCUPIED);
-        placedAnything = true;
 
         currentValue += treasureToPlace.value * quantity;
     }
-    return placedAnything;
+    return currentValue;
 }
 
 void ObjectPlacer::placeCorrespondingResource(string objectName, int3 position, int quantity) {
@@ -583,6 +580,7 @@ void ObjectPlacer::placeCorrespondingResource(string objectName, int3 position, 
 }
 
 void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier treasureTier) {
+    bool guarded           = tier <= 1 || treasureTier.low >= 2500;
     int mapWidth           = map.getWidth();
     int mapHeight          = map.getHeight();
     string monsterStrength = map.getTemplateInfo().getZoneById(zoneID).getMonsters().strength;
@@ -669,7 +667,13 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
     vector<int3> treasureCandidatesPruned;
     vector<int3> treasureCandidates;
 
-    if (tier <= 1) {
+    vector<MapObjectDefinition> resourcePiles;
+    for (const auto &object : treasureInfo.allObjects) {
+        if (object.category == ObjectCategory::RESOURCE)
+            resourcePiles.push_back(object);
+    }
+
+    if (guarded) {
         treasureCandidatesPruned = generateTreasureCandidates(possiblePositions, 1);
         treasureCandidates       = generateTreasureCandidates(possiblePositions, 0);
 
@@ -703,7 +707,7 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
 
         int3 candidatePosition = int3(-1, -1, -1);
 
-        if (tier <= 1) {
+        if (guarded) {
             if (treasureCandidatesPruned.empty()) {
                 candidatePosition =
                     treasureCandidates.empty() ? int3(-1, -1, -1) : treasureCandidates[0];
@@ -721,7 +725,7 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
         if (candidatePosition.x == -1)
             break;
 
-        if (tier <= 1) {
+        if (guarded) {
             filterCandidates(treasureCandidatesPruned, candidatePosition, minDistanceRelative);
             filterCandidates(treasureCandidates, candidatePosition, minDistanceRelative);
             // An earlier treasure can have taken the place
@@ -733,30 +737,38 @@ void ObjectPlacer::placeTreasuresFromTier(int zoneID, int tier, TreasureTier tre
                                     {zoneID, tier, candidatePosition.x, candidatePosition.y});
         int valueToPlace = rng.nextInt(low, high);
 
-        if (tier >= 2) {
+        if (!guarded) {
             vector<MapObjectDefinition> possibleTreasures;
             for (auto &object : treasureInfo.allObjects) {
-                if (object.value <= valueToPlace && (object.category == ObjectCategory::PICKUP)) {
+                if (object.value <= valueToPlace && object.value < 2500 &&
+                    object.category == ObjectCategory::PICKUP) {
                     possibleTreasures.push_back(object);
                 }
             }
 
-            if (possibleTreasures.size() != 0) {
+            if (!possibleTreasures.empty()) {
                 auto randomTreasure = rng.pick(
                     possibleTreasures, [](const MapObjectDefinition &o) { return o.objectName; });
                 placeTreasure(randomTreasure.objectName, candidatePosition);
+                map.getTile(candidatePosition)->setTileType(TileType::TILE_OCCUPIED);
+            } else if (!resourcePiles.empty()) {
+                // Nothing is that cheap: place a pile of resources instead
+                auto pile =
+                    rng.pick(resourcePiles, [](const MapObjectDefinition &o) { return o.objectName; });
+                placeCorrespondingResource(pile.objectName, candidatePosition,
+                                           max(1, min(10, valueToPlace / pile.value)));
                 map.getTile(candidatePosition)->setTileType(TileType::TILE_OCCUPIED);
             }
 
         } else if (monsterStrength == "none") {
             placeTreasuresNearCandidate(candidatePosition, valueToPlace, rng);
         } else {
-            bool placedAnything = placeTreasuresNearCandidate(candidatePosition, valueToPlace, rng);
-            if (!placedAnything) {
+            int placedValue = placeTreasuresNearCandidate(candidatePosition, valueToPlace, rng);
+            if (placedValue == 0) {
                 continue;
             }
             map.getTile(candidatePosition)->setTileType(TileType::TILE_GUARD);
-            int finalValue = valueToPlace * getModifierForTreasure(tier, monsterStrength);
+            int finalValue = placedValue * getModifierForTreasure(tier, monsterStrength);
             map.addGuardValue(candidatePosition, finalValue);
         }
 
@@ -777,7 +789,8 @@ float ObjectPlacer::getModifierForTreasure(int treasureTier, string monsterStren
         strengthIndex = 1; // normal, avg, or a template without a strength
     }
 
-    return valueOfTreasureModifiers[strengthIndex][treasureTier];
+    int clampedTier = clamp(treasureTier, 0, 2);
+    return valueOfTreasureModifiers[strengthIndex][clampedTier];
 }
 
 void ObjectPlacer::filterCandidates(vector<int3> &candidates, int3 placedObject,
